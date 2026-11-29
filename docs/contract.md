@@ -1,14 +1,31 @@
 # Graph Contract v0
 
-This document defines the record stream that an analyzer writes and the core reads. The same stream is both the analyzer's standard output and the content of a saved snapshot. How the core starts the analyzer, and what stderr and the exit status mean, is described in [initial-plan.md §5](initial-plan.md#5-analyzer-integration).
+This document defines the interface between an analyzer and the core: how an analyzer is run, and the record stream that it writes and the core reads. The same stream is both the analyzer's standard output and the content of a saved snapshot.
 
 `schema_version` is `0`: experimental, with no compatibility promise. Readers reject every other version. Any change to this document changes the analyzer, the core, the fixtures, and the tests in the same change. The version becomes `1` when compatibility is first promised.
+
+## Process
+
+An analyzer is a one-shot command. There is no handshake and no request channel.
+
+```text
+<analyzer> [flags] <dir>
+```
+
+- `<dir>` is a directory inside the project to analyze. Each analyzer defines its own flags.
+- **stdout** carries the record stream and nothing else.
+- **stderr** carries human-readable logs. Their content is not part of this contract.
+- **stdin** is not used.
+- **Exit status:** `0` means that the stream is complete. Any other status means that the analysis failed, and the core discards whatever was written.
+- **Failures:** A problem in the analyzed source, however large, is a `diagnostic` in a complete stream with status `0`. An analyzer exits with another status only when it cannot write a correct `header` (invalid arguments, no project at `<dir>`, a missing toolchain) or cannot finish its own work (an internal error, a failed write).
+
+The core accepts an analysis only when the status is `0` and the stream is valid. How the core enforces timeouts and reads the pipes is described in [initial-plan.md §5](initial-plan.md#5-analyzer-integration).
 
 ## Stream
 
 - The stream is UTF-8 text with one record per line. Each line is one JSON object ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)) and ends with a line feed, including the last line. Empty lines are invalid. JSON strings cannot contain a raw line break, so a reader can split the stream into lines before parsing.
 - Records appear in this order: one `header`, all `node` records, all `edge` records, all `diagnostic` records, and one `complete`. Nothing follows `complete`. A stream that ends before `complete` is truncated and is rejected.
-- Because nodes come before edges, a reader can check every reference in an edge as soon as it reads the edge.
+- Because nodes come before edges, a reader can check every reference in an edge as soon as it reads the edge. A `parent` may name a node that appears later in the stream, so a reader checks parents after it has read the last node.
 - When the core saves a snapshot, it validates the whole stream first and then writes the analyzer's bytes unchanged. It never re-encodes records, so only the analyzer has to produce the canonical form.
 
 ## Values
@@ -139,19 +156,40 @@ Readers do not check the canonical form: key order, whitespace, and sort order a
 
 ## Validation
 
-The core rejects a stream that breaks any rule in this document, and reports the 1-based line number and the rule. In particular, it rejects:
+The core rejects a stream that breaks any rule in this document. It stops at the first violation it finds, and reports the 1-based line number and the name of the broken rule:
 
-- a first line that is not a `header`, an unknown `schema_version`, records out of order, a missing `complete`, a line after `complete`, or an empty line;
-- a line that is not one JSON object, invalid UTF-8, U+0000 in a string, or a value over the [limits](#limits);
-- an unknown record type, an unknown or duplicate key, a missing required key, a key that must be absent, a value of the wrong type, `null`, or an unknown `kind`, `certainty`, or `severity`;
-- a duplicate node ID or a duplicate edge;
-- a `parent`, `source`, or `target` that names no node, or that names a node of a kind the rules above do not allow;
-- a node whose `external` differs from its parent's, or an edge that starts at an external node;
-- a target present on an `unresolved` edge or missing from any other edge, an empty `sites`, or two equal sites;
-- an invalid path;
-- counts in `complete` that do not match the records.
+| Rule | Rejected |
+| --- | --- |
+| `invalid-utf8` | A line that is not valid UTF-8 |
+| `empty-line` | An empty line |
+| `limit-exceeded` | A line length, record count, stream size, or nesting depth over its [limit](#limits) |
+| `invalid-json` | A line that is not exactly one JSON object |
+| `missing-header` | A first line that is not a `header` |
+| `unsupported-version` | A `schema_version` other than `0` |
+| `record-order` | A record out of order, a second `header`, or a line after `complete` |
+| `truncated` | A stream that ends before `complete`, or whose last line has no line feed |
+| `unknown-record-type` | A record whose `type` is missing or is not one of the five record types |
+| `unknown-key` | A key that the record's table does not list |
+| `duplicate-key` | A key that appears twice in one object |
+| `missing-key` | A required key that is absent, including `line` when `col` is present |
+| `forbidden-key` | A key that must be absent in this record, such as `parent` on a package or `target` on an `unresolved` edge |
+| `wrong-type` | A value of the wrong JSON type, including `null` |
+| `invalid-string` | A string that is not valid UTF-8 after unescaping, that contains U+0000, or that is empty where a non-empty string is required |
+| `invalid-integer` | A number with a fraction or an exponent, or outside its range |
+| `invalid-value` | A `kind`, `certainty`, or `severity` that v0 does not accept, a `certainty` that the edge's kind does not allow, `"external": false`, or an empty `sites` |
+| `invalid-path` | A `file` or `dir` that breaks the rules for [paths](#locations) |
+| `duplicate-node` | A node with the ID of an earlier node |
+| `duplicate-edge` | An edge with the (`kind`, `source`, `target`) of an earlier edge |
+| `duplicate-site` | Two equal sites in one edge |
+| `unknown-reference` | A `parent`, `source`, or `target` that names no node |
+| `reference-kind` | A `parent`, `source`, or `target` that names a node of a kind the rules above do not allow |
+| `external-mismatch` | A node whose `external` differs from its parent's, or an edge that starts at an external node |
+| `count-mismatch` | A count in `complete` that differs from the number of records |
 
-A reference error is reported on the line of the record that contains the reference. A count mismatch is reported on the line of `complete`.
+- A reference error is reported on the line of the record that contains the reference.
+- A count mismatch is reported on the line of `complete`.
+- A truncated stream is reported on the line where it ends: the line without a line feed, or the line after the last one.
+- When a stream breaks several rules, which one a reader finds first is not specified beyond the order given for the [header](#header). Each invalid sample in the fixtures therefore breaks exactly one rule.
 
 ## Limits
 
@@ -168,73 +206,13 @@ The same limits apply to an analyzer's output and to a saved snapshot. They are 
 - `sites` has no limit of its own, so the line length limit is also the limit on the sites of one edge. If a real project exceeds it, the limit is raised, or a contract change caps the sites and records how many were dropped.
 - How much of the analyzer's stderr the core keeps is the core's own policy, not part of this contract.
 
-## Go Analyzer Conventions
+## Analyzer Conventions
 
-These rules apply to the Go analyzer only. The core does not depend on them. Which Go constructs become which nodes and edges is described in [initial-plan.md §7](initial-plan.md#7-go-analyzer).
-
-### Root and Context
-
-- `analyzer.name` is `go`.
-- The root is the root directory of the module that contains the directory the analyzer was given.
-- `context` contains exactly these keys:
-
-  | Key | Type | Meaning |
-  | --- | --- | --- |
-  | `build_tags` | array of strings | Extra build tags, sorted. Empty if none |
-  | `cgo_enabled` | boolean | Whether cgo was enabled |
-  | `downloads` | boolean | Whether the `go` command was allowed to download modules or toolchains |
-  | `go_version` | string | The version of the `go` command that loaded the packages, for example `go1.27.1` |
-  | `goarch` | string | Target architecture |
-  | `goos` | string | Target operating system |
-  | `module` | string | The module path |
-
-- `downloads` is recorded instead of the effective `GOPROXY` and `GOTOOLCHAIN` values, because those can name private hosts or contain credentials.
-- Go's `encoding/json` writes a nil slice as `null`, which this contract rejects. An empty `build_tags` must be written as `[]`.
-
-### Node IDs
-
-IDs are stable across commits as long as a declaration keeps its package, receiver, and name.
-
-| Node | ID |
-| --- | --- |
-| Package | `go:<import path>` |
-| Type, interface, function | `go:<import path>#<Name>` |
-| Method | `go:<import path>#<Type>.<Method>` |
-
-- IDs never contain line numbers, file paths of ordinary declarations, or build configuration.
-- Generic declarations use the uninstantiated declaration.
-- Methods use the type that declares them, including methods reached through embedding.
-- `init` functions are the exception to the file-path rule, because a package may have several: `go:<import path>#init@<file name>`, with an ordinal suffix when one file has more than one.
-- Declarations named `_`, types declared inside functions, and function literals are not nodes. Calls made inside a function literal belong to the enclosing declaration.
-
-### Names and Directories
-
-- A package's `name` is the name in its package clause. When a package cannot be loaded, its `name` is the last element of its import path, and a diagnostic explains the failure.
-- A package belongs to the analyzed code when it is in the analyzed module. Packages of other modules, including vendored ones, are external.
-- The `dir` of a package in the module is its import path relative to the module path, or `.` for the package at the module root.
-
-### Positions
-
-- A declaration's `loc` is the position of its name.
-- An `imports` site is the position of the import path's string literal.
-- A `calls` site is the position of the call's opening parenthesis. Every call has exactly one, and no two calls share it.
-
-### Paths in Messages
-
-Before writing a diagnostic's `message`, the analyzer rewrites every absolute path in it:
-
-| Path | Rewritten as |
-| --- | --- |
-| Inside the root | Relative to the root |
-| Inside `GOROOT` | `$GOROOT/` followed by the rest of the path |
-| Inside the module cache | `$GOMODCACHE/` followed by the rest of the path |
-| Anywhere else | `$OUTSIDE` |
-
-When a problem's position is outside the root, `loc` is omitted and the analyzer writes the rewritten position into `message`.
+The keys of `context`, the form of node IDs, and the positions reported in `loc` and `sites` are each analyzer's own conventions. The core does not depend on them. Those of the Go analyzer are defined in [go-analyzer.md](go-analyzer.md).
 
 ## Example
 
-A module `example.com/app` with two packages and one type error:
+The Go analyzer's output for a module `example.com/app` with two packages and one type error:
 
 ```jsonl
 {"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.1","goarch":"amd64","goos":"linux","module":"example.com/app"}}
@@ -255,5 +233,6 @@ A module `example.com/app` with two packages and one type error:
 ## Rationale
 
 - **Unknown keys are rejected.** v0 has no compatibility promise, and every change updates the analyzer and the core together, so tolerating unknown keys would buy nothing. Rejecting them catches misspelled keys and a producer and consumer that have drifted apart. `header.context` is the one place an analyzer extends the format. Whether to keep rejecting, or to add a general extension mechanism, is decided when the version becomes `1`.
+- **Rules have names.** A validator that rejects an invalid sample for the wrong reason must fail its tests. Each sample therefore states the rule it breaks, and the names are part of this contract.
 - **One encoding per meaning.** Absent fields are omitted, `null` and `"external": false` are never written, and the core saves the analyzer's bytes unchanged. Equal inputs therefore give equal bytes, and golden tests can compare output byte for byte.
 - **Sites are not capped.** Every displayed relationship keeps all of its evidence. The line length limit protects the reader instead, until measurements of real projects show whether a cap is needed.
