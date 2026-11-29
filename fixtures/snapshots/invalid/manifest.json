@@ -1,0 +1,316 @@
+{
+  "samples": [
+    {
+      "file": "count-mismatch.jsonl",
+      "rule": "count-mismatch",
+      "line": 7
+    },
+    {
+      "file": "duplicate-edge.jsonl",
+      "rule": "duplicate-edge",
+      "line": 6
+    },
+    {
+      "file": "duplicate-key-context.jsonl",
+      "rule": "duplicate-key",
+      "line": 1
+    },
+    {
+      "file": "duplicate-key.jsonl",
+      "rule": "duplicate-key",
+      "line": 2
+    },
+    {
+      "file": "duplicate-node.jsonl",
+      "rule": "duplicate-node",
+      "line": 4
+    },
+    {
+      "file": "duplicate-site.jsonl",
+      "rule": "duplicate-site",
+      "line": 5
+    },
+    {
+      "file": "empty-line.jsonl",
+      "rule": "empty-line",
+      "line": 6
+    },
+    {
+      "file": "external-mismatch-edge.jsonl",
+      "rule": "external-mismatch",
+      "line": 6
+    },
+    {
+      "file": "external-mismatch-parent.jsonl",
+      "rule": "external-mismatch",
+      "line": 4
+    },
+    {
+      "file": "forbidden-key-loc.jsonl",
+      "rule": "forbidden-key",
+      "line": 4
+    },
+    {
+      "file": "forbidden-key-target.jsonl",
+      "rule": "forbidden-key",
+      "line": 6
+    },
+    {
+      "file": "invalid-integer-exponent.jsonl",
+      "rule": "invalid-integer",
+      "line": 3
+    },
+    {
+      "file": "invalid-integer-fraction.jsonl",
+      "rule": "invalid-integer",
+      "line": 3
+    },
+    {
+      "file": "invalid-integer-range.jsonl",
+      "rule": "invalid-integer",
+      "line": 3
+    },
+    {
+      "file": "invalid-integer-zero.jsonl",
+      "rule": "invalid-integer",
+      "line": 3
+    },
+    {
+      "file": "invalid-json-not-object.jsonl",
+      "rule": "invalid-json",
+      "line": 7
+    },
+    {
+      "file": "invalid-json-two-values.jsonl",
+      "rule": "invalid-json",
+      "line": 7
+    },
+    {
+      "file": "invalid-json.jsonl",
+      "rule": "invalid-json",
+      "line": 7
+    },
+    {
+      "file": "invalid-path-absolute.jsonl",
+      "rule": "invalid-path",
+      "line": 3
+    },
+    {
+      "file": "invalid-path-dir.jsonl",
+      "rule": "invalid-path",
+      "line": 2
+    },
+    {
+      "file": "invalid-path-dot-dot.jsonl",
+      "rule": "invalid-path",
+      "line": 3
+    },
+    {
+      "file": "invalid-path-dot-segment.jsonl",
+      "rule": "invalid-path",
+      "line": 5
+    },
+    {
+      "file": "invalid-path-empty-segment.jsonl",
+      "rule": "invalid-path",
+      "line": 3
+    },
+    {
+      "file": "invalid-string-empty.jsonl",
+      "rule": "invalid-string",
+      "line": 2
+    },
+    {
+      "file": "invalid-string-nul.jsonl",
+      "rule": "invalid-string",
+      "line": 6
+    },
+    {
+      "file": "invalid-string-surrogate.jsonl",
+      "rule": "invalid-string",
+      "line": 6
+    },
+    {
+      "file": "invalid-utf8.jsonl",
+      "rule": "invalid-utf8",
+      "line": 6
+    },
+    {
+      "file": "invalid-value-certainty.jsonl",
+      "rule": "invalid-value",
+      "line": 5
+    },
+    {
+      "file": "invalid-value-empty-sites.jsonl",
+      "rule": "invalid-value",
+      "line": 5
+    },
+    {
+      "file": "invalid-value-external-false.jsonl",
+      "rule": "invalid-value",
+      "line": 2
+    },
+    {
+      "file": "invalid-value-imports-unresolved.jsonl",
+      "rule": "invalid-value",
+      "line": 5
+    },
+    {
+      "file": "invalid-value-kind.jsonl",
+      "rule": "invalid-value",
+      "line": 3
+    },
+    {
+      "file": "invalid-value-severity.jsonl",
+      "rule": "invalid-value",
+      "line": 6
+    },
+    {
+      "file": "limit-exceeded-line-length.jsonl",
+      "rule": "limit-exceeded",
+      "line": 5,
+      "limits": {
+        "line_length": 128
+      }
+    },
+    {
+      "file": "limit-exceeded-nesting-depth.jsonl",
+      "rule": "limit-exceeded",
+      "line": 5,
+      "limits": {
+        "nesting_depth": 2
+      }
+    },
+    {
+      "file": "limit-exceeded-records.jsonl",
+      "rule": "limit-exceeded",
+      "line": 7,
+      "limits": {
+        "records": 6
+      }
+    },
+    {
+      "file": "limit-exceeded-stream-size.jsonl",
+      "rule": "limit-exceeded",
+      "line": 6,
+      "limits": {
+        "stream_size": 570
+      }
+    },
+    {
+      "file": "missing-header.jsonl",
+      "rule": "missing-header",
+      "line": 1
+    },
+    {
+      "file": "missing-key-dir.jsonl",
+      "rule": "missing-key",
+      "line": 2
+    },
+    {
+      "file": "missing-key-line.jsonl",
+      "rule": "missing-key",
+      "line": 6
+    },
+    {
+      "file": "missing-key.jsonl",
+      "rule": "missing-key",
+      "line": 3
+    },
+    {
+      "file": "record-order-after-complete.jsonl",
+      "rule": "record-order",
+      "line": 8
+    },
+    {
+      "file": "record-order-node-after-edge.jsonl",
+      "rule": "record-order",
+      "line": 6
+    },
+    {
+      "file": "record-order-second-header.jsonl",
+      "rule": "record-order",
+      "line": 2
+    },
+    {
+      "file": "reference-kind-calls-target.jsonl",
+      "rule": "reference-kind",
+      "line": 6
+    },
+    {
+      "file": "reference-kind-imports-target.jsonl",
+      "rule": "reference-kind",
+      "line": 5
+    },
+    {
+      "file": "reference-kind-parent.jsonl",
+      "rule": "reference-kind",
+      "line": 4
+    },
+    {
+      "file": "truncated-no-complete.jsonl",
+      "rule": "truncated",
+      "line": 7
+    },
+    {
+      "file": "truncated-no-final-line-feed.jsonl",
+      "rule": "truncated",
+      "line": 7
+    },
+    {
+      "file": "unknown-key-site.jsonl",
+      "rule": "unknown-key",
+      "line": 5
+    },
+    {
+      "file": "unknown-key.jsonl",
+      "rule": "unknown-key",
+      "line": 2
+    },
+    {
+      "file": "unknown-record-type-missing.jsonl",
+      "rule": "unknown-record-type",
+      "line": 7
+    },
+    {
+      "file": "unknown-record-type.jsonl",
+      "rule": "unknown-record-type",
+      "line": 7
+    },
+    {
+      "file": "unknown-reference-parent.jsonl",
+      "rule": "unknown-reference",
+      "line": 3
+    },
+    {
+      "file": "unknown-reference-source.jsonl",
+      "rule": "unknown-reference",
+      "line": 5
+    },
+    {
+      "file": "unknown-reference-target.jsonl",
+      "rule": "unknown-reference",
+      "line": 5
+    },
+    {
+      "file": "unsupported-version.jsonl",
+      "rule": "unsupported-version",
+      "line": 1
+    },
+    {
+      "file": "wrong-type-context.jsonl",
+      "rule": "wrong-type",
+      "line": 1
+    },
+    {
+      "file": "wrong-type-null.jsonl",
+      "rule": "wrong-type",
+      "line": 6
+    },
+    {
+      "file": "wrong-type.jsonl",
+      "rule": "wrong-type",
+      "line": 3
+    }
+  ]
+}

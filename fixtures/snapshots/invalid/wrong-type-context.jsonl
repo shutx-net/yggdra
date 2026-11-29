@@ -1,0 +1,7 @@
+{"type":"header","schema_version":0,"analyzer":{"name":"example","version":"1"},"context":{"mode":1}}
+{"type":"node","id":"a","kind":"package","name":"a","dir":"a"}
+{"type":"node","id":"a#F","kind":"function","name":"F","parent":"a","loc":{"file":"a/f.go","line":3,"col":6}}
+{"type":"node","id":"x","kind":"package","name":"x","external":true}
+{"type":"edge","kind":"imports","source":"a","target":"x","certainty":"established","sites":[{"file":"a/f.go","line":1,"col":8}]}
+{"type":"diagnostic","severity":"warning","message":"file excluded","loc":{"file":"a/g.go"}}
+{"type":"complete","nodes":3,"edges":1,"diagnostics":1}

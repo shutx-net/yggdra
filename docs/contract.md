@@ -190,6 +190,8 @@ The core rejects a stream that breaks any rule in this document. It stops at the
 - A count mismatch is reported on the line of `complete`.
 - A truncated stream is reported on the line where it ends: the line without a line feed, or the line after the last one.
 - When a stream breaks several rules, which one a reader finds first is not specified beyond the order given for the [header](#header). Each invalid sample in the fixtures therefore breaks exactly one rule.
+- `fixtures/snapshots/invalid/manifest.json` lists every invalid sample by `file`, with the `rule` that a reader must report and the 1-based `line` of the violation. For `limit-exceeded` samples it also gives the reader `limits` (`line_length`, `records`, `stream_size`, `nesting_depth`) under which the sample is read.
+- `fixtures/snapshots/valid` and `fixtures/snapshots/golden` hold streams that every reader must accept.
 
 ## Limits
 
