@@ -1,0 +1,3 @@
+package toonew
+
+func T() {}

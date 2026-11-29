@@ -1,0 +1,41 @@
+{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.3","goarch":"amd64","goos":"linux","module":"example.com/broken"}}
+{"type":"node","id":"go:example.com/broken","kind":"package","name":"broken","dir":"."}
+{"type":"node","id":"go:example.com/broken#Dup","kind":"function","name":"Dup","parent":"go:example.com/broken","loc":{"file":"collide.go","line":3,"col":6}}
+{"type":"node","id":"go:example.com/broken#I","kind":"interface","name":"I","parent":"go:example.com/broken","loc":{"file":"collide.go","line":15,"col":6}}
+{"type":"node","id":"go:example.com/broken#I.A","kind":"method","name":"A","parent":"go:example.com/broken#I","loc":{"file":"collide.go","line":15,"col":19}}
+{"type":"node","id":"go:example.com/broken#LineDirective","kind":"function","name":"LineDirective","parent":"go:example.com/broken","loc":{"file":"linedir.go","line":4,"col":6}}
+{"type":"node","id":"go:example.com/broken#T","kind":"type","name":"T","parent":"go:example.com/broken","loc":{"file":"collide.go","line":9,"col":6}}
+{"type":"node","id":"go:example.com/broken#T.M","kind":"method","name":"M","parent":"go:example.com/broken#T","loc":{"file":"collide.go","line":11,"col":10}}
+{"type":"node","id":"go:example.com/broken#Twice","kind":"function","name":"Twice","parent":"go:example.com/broken","loc":{"file":"broken.go","line":17,"col":6}}
+{"type":"node","id":"go:example.com/broken#Undefined","kind":"function","name":"Undefined","parent":"go:example.com/broken","loc":{"file":"broken.go","line":15,"col":6}}
+{"type":"node","id":"go:example.com/broken/allexcluded","kind":"package","name":"allexcluded","dir":"allexcluded"}
+{"type":"node","id":"go:example.com/broken/missing","kind":"package","name":"missing","external":true}
+{"type":"node","id":"go:example.com/broken/parseerr","kind":"package","name":"parseerr","dir":"parseerr"}
+{"type":"node","id":"go:example.com/broken/parseerr#Before","kind":"function","name":"Before","parent":"go:example.com/broken/parseerr","loc":{"file":"parseerr/parseerr.go","line":3,"col":6}}
+{"type":"node","id":"go:example.com/broken/parseerr#Broken","kind":"function","name":"Broken","parent":"go:example.com/broken/parseerr","loc":{"file":"parseerr/parseerr.go","line":6,"col":6}}
+{"type":"node","id":"go:example.com/brokendep","kind":"package","name":"brokendep","external":true}
+{"type":"edge","kind":"imports","source":"go:example.com/broken","target":"go:example.com/broken/allexcluded","certainty":"established","sites":[{"file":"broken.go","line":4,"col":2}]}
+{"type":"edge","kind":"imports","source":"go:example.com/broken","target":"go:example.com/broken/missing","certainty":"established","sites":[{"file":"broken.go","line":5,"col":2}]}
+{"type":"edge","kind":"imports","source":"go:example.com/broken","target":"go:example.com/brokendep","certainty":"established","sites":[{"file":"broken.go","line":6,"col":2}]}
+{"type":"diagnostic","severity":"error","message":"$OUTSIDE:3:9: undefined: undefinedInDep"}
+{"type":"diagnostic","severity":"error","message":"build constraints exclude all Go files in allexcluded"}
+{"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"allexcluded/allexcluded.go"}}
+{"type":"diagnostic","severity":"error","message":"could not import example.com/broken/allexcluded (invalid package name: \"\")","loc":{"file":"broken.go","line":4,"col":2}}
+{"type":"diagnostic","severity":"error","message":"could not import example.com/broken/missing (invalid package name: \"\")","loc":{"file":"broken.go","line":5,"col":2}}
+{"type":"diagnostic","severity":"error","message":"no required module provides package example.com/broken/missing; to add it:\n\tgo get example.com/broken/missing","loc":{"file":"broken.go","line":5,"col":2}}
+{"type":"diagnostic","severity":"error","message":"undefined: notDeclared","loc":{"file":"broken.go","line":15,"col":31}}
+{"type":"diagnostic","severity":"error","message":"other declaration of Twice","loc":{"file":"broken.go","line":17,"col":6}}
+{"type":"diagnostic","severity":"error","message":"Twice redeclared in this block","loc":{"file":"broken.go","line":19,"col":6}}
+{"type":"diagnostic","severity":"error","message":"undefined: Unknown","loc":{"file":"broken.go","line":21,"col":9}}
+{"type":"diagnostic","severity":"error","message":"other declaration of Dup","loc":{"file":"collide.go","line":3,"col":6}}
+{"type":"diagnostic","severity":"error","message":"Dup redeclared in this block","loc":{"file":"collide.go","line":5,"col":6}}
+{"type":"diagnostic","severity":"error","message":"Dup (function) is not a type","loc":{"file":"collide.go","line":7,"col":7}}
+{"type":"diagnostic","severity":"error","message":"method T.M already declared at collide.go:11:10","loc":{"file":"collide.go","line":13,"col":10}}
+{"type":"diagnostic","severity":"error","message":"other declaration of I","loc":{"file":"collide.go","line":15,"col":6}}
+{"type":"diagnostic","severity":"error","message":"I redeclared in this block","loc":{"file":"collide.go","line":17,"col":6}}
+{"type":"diagnostic","severity":"error","message":"cannot use \"text\" (untyped string constant) as int value in variable declaration","loc":{"file":"linedir.go","line":5,"col":14}}
+{"type":"diagnostic","severity":"error","message":"declared and not used: x","loc":{"file":"parseerr/parseerr.go","line":6,"col":17}}
+{"type":"diagnostic","severity":"error","message":"expected operand, found '}'","loc":{"file":"parseerr/parseerr.go","line":6,"col":22}}
+{"type":"diagnostic","severity":"error","message":"expected ';', found 'EOF'","loc":{"file":"parseerr/parseerr.go","line":6,"col":24}}
+{"type":"diagnostic","severity":"error","message":"expected '}', found 'EOF'","loc":{"file":"parseerr/parseerr.go","line":6,"col":24}}
+{"type":"complete","nodes":15,"edges":3,"diagnostics":21}

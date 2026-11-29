@@ -1,3 +1,4 @@
 /.direnv
 /result
 /result-*
+/plugins/go-analyzer/go-analyzer
