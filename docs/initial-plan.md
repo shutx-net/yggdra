@@ -1,6 +1,7 @@
 # yggdra — Concept and Technical Design
 
 > **Status:** Design only; nothing is implemented yet. Decisions below are settled for the MVP unless listed as open in §12.  
+> **Rules:** This document gives the design and its reasons. The rules an implementation must follow are in [contract.md](contract.md) and [go-analyzer.md](go-analyzer.md), and they win where this document differs.  
 > **Name:** `yggdra` (project and CLI)  
 > **Initial target:** Structural analysis and interactive exploration of Go projects, on Linux  
 > **Technologies:** Odin, raylib, Dear ImGui, Go  
@@ -45,6 +46,7 @@ Auditing a change means comparing the snapshots of two commits. Comparison itsel
 - Other languages and formats (OpenAPI, Terraform, CloudFormation, Kubernetes, ...).
 - SSA and call-graph algorithms (CHA/RTA/VTA), candidate callees for interface calls, and `implements` or `references` edges.
 - Test files (`_test.go`), several build configurations in one snapshot, and multi-module workspaces.
+- Analysis that downloads modules or runs cgo.
 - Incremental analysis, file watching, caches, and databases.
 - Runtime traces.
 
@@ -159,7 +161,7 @@ The core locates the Go analyzer next to its own executable or through an explic
 
 ### Protocol v0
 
-The analyzer is a one-shot command. There is no handshake and no request channel.
+The analyzer is a one-shot command, specified in [contract.md](contract.md#process). There is no handshake and no request channel.
 
 ```text
 Odin Core                                Go Analyzer
@@ -176,6 +178,7 @@ Odin Core                                Go Analyzer
 - **stderr** carries human-readable logs only.
 - **stdin** is not used.
 - The stream starts with one `header` and ends with one `complete`. A stream without `complete` is truncated and is rejected.
+- **Exit status** `0` means a complete stream. A problem in the analyzed source is a diagnostic in a complete stream. The analyzer fails only when it cannot write a correct header or cannot finish its own work.
 - A saved snapshot is this same record stream. There is one format, not an IPC format and a file format.
 
 Because the analyzer needs nothing but arguments, it can be run and tested by hand without the core.
@@ -186,14 +189,14 @@ Because the analyzer needs nothing but arguments, it can be run and tested by ha
 - Read stdout and stderr concurrently, so that a full pipe cannot block the analyzer.
 - Never block the UI thread on analysis.
 - Enforce the input limits of the contract ([contract.md](contract.md#limits)).
-- Treat a non-zero exit code, a timeout, or a truncated stream as a failed analysis. A failed analysis produces no snapshot.
+- Treat a non-zero exit code, a timeout, or a truncated or invalid stream as a failed analysis. A failed analysis produces no snapshot.
 
 ### Security
 
 Analysis targets may contain proprietary source code and may themselves be untrusted.
 
 - Only the bundled analyzer is started. There is no mechanism for running third-party analyzers.
-- The analyzer must not reach the network or execute code from the analyzed repository. The Go-specific defaults that enforce this are in §7.
+- The analyzer must not reach the network or execute code from the analyzed repository. The Go analyzer's rules that enforce this are in [go-analyzer.md](go-analyzer.md#the-go-command).
 
 > A separate process gives fault isolation; it is **not** an operating-system sandbox. Filesystem and network confinement would need additional controls.
 
@@ -207,7 +210,7 @@ The analyzer's output and saved snapshots share one versioned format, specified 
 - Every edge has a certainty: `established` (proven by the type checker) or `unresolved` (the relationship exists, but its target cannot be named). `inferred` is reserved for approximations. There are no numeric confidence scores.
 - Node IDs stay the same across commits as long as a declaration keeps its package, receiver, and name.
 - Output is deterministic and machine-independent: sorted records, no timestamps, no absolute paths.
-- The core validates every record strictly, including unknown and duplicate keys, and rejects an invalid stream with the offending line. A snapshot with error diagnostics is valid, but the viewer shows it as incomplete.
+- The core validates every record strictly, including unknown and duplicate keys, and rejects an invalid stream with the offending line and the name of the broken rule. A snapshot with error diagnostics is valid, but the viewer shows it as incomplete.
 
 ### Core Responsibilities
 
@@ -219,6 +222,8 @@ The analyzer's output and saved snapshots share one versioned format, specified 
 
 ## 7. Go Analyzer
 
+How the analyzer loads a module and what it records is specified in [go-analyzer.md](go-analyzer.md).
+
 ### Technologies
 
 | Go Package / API | Use |
@@ -229,36 +234,16 @@ The analyzer's output and saved snapshots share one versioned format, specified 
 
 `go/ssa` and `go/callgraph` are not used in the MVP.
 
-### Loading Rules
+### Main Decisions
 
-- Load the module that contains the given directory, with the pattern `./...`.
-- Use one build configuration per run: the host's `GOOS` and `GOARCH` and no extra build tags, unless flags say otherwise. The effective configuration is recorded in the header.
-- Exclude test files.
-- Run the `go` command with `GOPROXY=off`, `GOTOOLCHAIN=local`, and `CGO_ENABLED=0`. Only an explicit flag relaxes them, and the header records whether downloads and cgo were allowed ([contract.md](contract.md#root-and-context)).
-  - `GOPROXY=off`: a dependency missing from the local module cache becomes a diagnostic, not a download.
-  - `GOTOOLCHAIN=local`: a `go.mod` that asks for another toolchain becomes a diagnostic, not a toolchain download.
-  - `CGO_ENABLED=0`: cgo and the C compiler are never invoked. Files that import `"C"` are excluded from the graph.
-- Type-check from source rather than from compiled export data, so that loading does not build dependencies. The exact `go/packages` mode is confirmed during implementation.
-- Load and type errors become `diagnostic` records with root-relative positions. The analyzer still emits everything it could establish.
+- **One module, one build configuration.** The analyzer loads the module that contains the given directory with the pattern `./...`, excludes test files, and records the configuration in the header.
+- **An isolated `go` command.** The analyzer builds the command's environment itself. Nothing is downloaded, no other toolchain is selected, cgo never runs, no workspace file is read, and the user's `GOFLAGS` and `go env -w` settings do not apply. v0 has no flag that relaxes this.
+- **Type-checking from source.** Loading does not use compiled export data, so it does not build dependencies.
+- **Errors are diagnostics.** Load and type errors become `diagnostic` records, and the analyzer still emits everything it could establish.
+- **The graph stops at the module's edge.** External code appears only as the target of an import or a call. No edge starts at an external node.
+- **Calls are recorded as far as their targets can be named.** A call to a declared function, to a concrete method, or to a method of a declared interface is `established`. A call through a function value, or to a method of an interface that has no node, is `unresolved`. Conversions, built-ins, and the `Error` method of `error` are not recorded. Reflection, `go:linkname`, and assembly are not detected.
 
-### Boundary of the Graph
-
-External code (the standard library and dependencies) is represented only as far as the analyzed module refers to it: external packages as import targets, and external functions, methods, and their containing types as call targets. **No edge starts at an external node**, and external declarations that nothing refers to are not emitted.
-
-### How Go Constructs Are Recorded
-
-| Source construct | Recorded as |
-| --- | --- |
-| Package import | `imports`, `established` |
-| Call to a declared function or a concrete method | `calls`, `established`, target is the declaration |
-| Call to an interface method | `calls`, `established`, target is the interface's method node; the implementation that runs is not identified |
-| Call through a function value (variable, field, parameter, returned function) | `calls`, `unresolved`, no target |
-| Call in a package-level initializer | Same as above, with the package as source |
-| Direct call of a function literal | Not an edge; the literal's body belongs to the enclosing declaration |
-| Conversions such as `T(x)` and built-ins such as `len` | Not calls; not recorded |
-| Reflection, dynamic registration, `go:linkname`, assembly | Not detected; not represented |
-
-**Design rule:** Never confuse a relationship that **may exist** with one that was **established**. The viewer presents interface methods as abstract targets and unresolved calls as unresolved.
+**Design rule:** Never confuse a relationship that **may exist** with one that was **established**. The viewer presents interface methods as abstract targets and unresolved calls as unresolved. `unresolved` never stands for a failed analysis; that is an `error` diagnostic.
 
 ## 8. Viewer
 
@@ -296,6 +281,8 @@ Showing every node at once does not help anyone understand a large codebase. The
 2. **Intermediate:** the types and functions of an expanded package.
 3. **Detail:** the methods, calls, and sites of a selected declaration.
 
+External packages have no directory. They form a single group until the contract can classify them (§12, question 9).
+
 ### Layout
 
 - Layout is a deterministic function of the graph and the view state (which groups are expanded). It uses no randomness and does not depend on input order.
@@ -312,7 +299,7 @@ Showing every node at once does not help anyone understand a large codebase. The
 Facts checked in November 2026 against Odin `dev-2026-11`:
 
 - `vendor:raylib` binds raylib 6.2 and includes `rlgl` and `raygui`. The upstream distribution bundles prebuilt raylib libraries, but nixpkgs' Odin deletes them and links the system raylib instead. The dev shell therefore links nixpkgs' raylib 6.2, built on nixpkgs' GLFW 3.4 ([development.md](development.md)).
-- Dear ImGui is not in `vendor`. The third-party `odin-imgui` bindings cover GLFW, SDL2, SDL3, OpenGL 3, and other backends, but **not raylib**, and building them needs clang and Python.
+- Dear ImGui is not in `vendor`. The third-party `odin-imgui` bindings cover GLFW, SDL2, SDL3, OpenGL 3, and other backends, but **not raylib**, and building them needs clang and Python. How the bindings are kept in the repository is open (§12, question 15).
 - `vendor:microui` and `raygui` exist, but do not cover the trees, tables, and text input this UI needs.
 
 So raylib with ImGui requires a custom or community `rlgl` backend, and that integration is the first thing Phase 1 validates. If it proves fragile, the fallback is to keep ImGui and replace raylib with SDL3 or GLFW plus OpenGL, where ImGui backends already exist. The viewer's 3D needs are small: instanced shapes, lines, and text.
@@ -322,17 +309,19 @@ So raylib with ImGui requires a custom or community `rlgl` backend, and that int
 ### Phase 0 — Contract and Real Data
 
 - Write the v0 contract document ([contract.md](contract.md)). Done.
-- Build a thin Go analyzer that emits packages and `imports` edges only, deterministically.
-- Add a small Go module as a fixture, with a golden snapshot, plus valid and invalid snapshot samples.
-- Generate snapshots of one or two real, mid-sized open-source Go projects for viewer evaluation. They are generated locally and not committed.
-- Pin the toolchains (§11).
+- Pin the toolchains (§11). Done.
+- Build a thin Go analyzer that emits packages, `imports` edges, declaration nodes, and diagnostics, deterministically ([go-analyzer.md](go-analyzer.md)). It type-checks, because a declaration's kind depends on its underlying type, but it emits no `calls` edges yet.
+- Add a small Go module as a fixture, with a golden snapshot, plus valid and invalid snapshot samples (§11).
+- Generate snapshots of one or two real, mid-sized open-source Go projects for viewer evaluation, and record their names and commits in this document. The snapshots are generated locally and not committed.
+- Document the commands that build, test, and format the code, and the command that regenerates the golden snapshots, in [development.md](development.md), in the same change as the first code.
 
 **Completion criterion:** The analyzer reproduces the golden snapshot byte for byte, and a snapshot of a real project exists.
 
-Real data comes first because layout decisions made on a hand-written toy graph do not survive contact with a real one.
+Real data comes first because layout decisions made on a hand-written toy graph do not survive contact with a real one. Declarations are part of that data: without them the containment tree is flat, and Phase 1 could judge neither the containment layout nor the third axis.
 
 ### Phase 1 — Risk Spikes (time-boxed)
 
+- Before starting, record in this document the length of the time box, the tasks on which the 2D and 3D views are compared (for example, "list every package that depends on X" and "follow a path from A to B"), and what would make the raylib integration count as fragile.
 - raylib + Dear ImGui in Odin on NixOS/KDE, under Wayland and X11: a window, a 3D scene, and one panel with a tree and a text input.
 - Load a real snapshot, apply the containment layout, and compare 2D with 3D.
 
@@ -349,8 +338,7 @@ Real data comes first because layout decisions made on a hand-written toy graph 
 
 ### Phase 3 — Declarations and Calls
 
-- Extend the Go analyzer to types, interfaces, functions, methods, and `calls` edges with certainty.
-- Emit diagnostics for load and type errors.
+- Extend the Go analyzer to `calls` edges with certainty.
 - Expand and collapse in the viewer, with aggregated edges derived in the core.
 
 **Completion criterion:** The MVP Definition of Done (§13).
@@ -396,6 +384,8 @@ Tests live next to the code they test.
 
 - **Pin everything.** The Nix flake pins the toolchain: Go's minor version in `flake.nix`, and Odin, raylib, and the other tools through the nixpkgs revision in `flake.lock` ([development.md](development.md)). Odin releases are monthly and may break source compatibility, so a lock update is a deliberate change. `go.mod` states the same Go version. Odin has no package manager, so third-party Odin libraries are vendored copies at a recorded commit.
 - **The fixtures are the conformance suite.** The Go analyzer must reproduce the golden snapshots byte for byte. The Odin validator must accept every valid sample and reject every invalid one. Both sides are tested against the same files, which is what keeps producer and consumer from drifting.
+- **Invalid samples state why they are invalid.** Each one breaks exactly one rule, and states the line and the name of that rule ([contract.md](contract.md#validation)). A sample that is rejected on another line or for another rule fails the test.
+- **Golden snapshots do not depend on the machine.** The golden tests fix the target platform with flags, and the fixture modules need nothing outside the repository and the Go distribution. A change of the pinned Go version changes `go_version` in every golden snapshot, so they are regenerated in the same change ([go-analyzer.md](go-analyzer.md#tests)).
 - **No JSON Schema file for now.** Nothing in the toolchain would validate against it, so it would drift from the code. The contract is prose plus fixtures until a tool consumes a schema.
 - **GUI verification is isolated.** Everything outside `renderer` and `ui` is tested offline and without a display.
 
@@ -411,13 +401,22 @@ Tests live next to the code they test.
 | 6 | How should test files, several build configurations, and multi-module workspaces enter the model? | After the MVP |
 | 7 | When are `implements` edges and `inferred` candidates worth their noise? | Phase 5 |
 | 8 | Is process isolation enough for the analyzer, or is OS-level confinement needed? | After the MVP |
+| 9 | Should the contract say whether an external package belongs to the standard library, or to which module? External nodes carry only an ID and a name, so the core can neither hide the standard library nor group dependencies by module. | Phase 2 |
+| 10 | How are aggregated edges shown: calls that stay inside one collapsed group, `imports` beside aggregated `calls`, and the unresolved calls of a collapsed node? | Phase 3 |
+| 11 | How does the CLI pass analyzer flags, such as the target platform and build tags, through a core that does not know them? One option is to pass on everything after `--`. | Phase 2 |
+| 12 | What is the analyzer's default timeout, and how are the `go` processes that it started stopped when the core kills it? | Phase 2 |
+| 13 | Does `open` keep a snapshot, and what is the exit status of `scan` when the snapshot has error diagnostics? | Phase 2 |
+| 14 | What should happen when the `go` command is newer than the Go release the analyzer was built with? In the dev shell both come from the same pin. | Before the analyzer runs outside the dev shell |
+| 15 | How are the Dear ImGui bindings kept in the repository? Building them needs clang and Python, and generated build artifacts are not committed. | Phase 1 |
+| 16 | Which license does the project use? | Before third-party code is vendored (Phase 1) |
+| 17 | Should a directory whose Go files are all excluded by the configuration leave a warning? The `go` command does not report it ([go-analyzer.md](go-analyzer.md#packages)). | Phase 4 |
 
 **Reconsideration trigger:** If Phase 1 shows that UI work, rendering, or NixOS compatibility is significantly harder than expected, replace the rendering layer first (§8). The analyzer and the contract are unaffected.
 
 ## 13. MVP Definition of Done
 
 - [ ] The native Odin viewer launches locally on Linux.
-- [ ] The Go analyzer runs as a separate process, with no network access and no cgo by default.
+- [ ] The Go analyzer runs as a separate process, with no network access and no cgo.
 - [ ] Packages, imports, declarations, and calls are extracted from a real Go module.
 - [ ] Analyzing the same input twice yields byte-identical snapshots.
 - [ ] The core rejects invalid snapshots and names the offending line.
@@ -442,4 +441,4 @@ Tests live next to the code they test.
 
 ---
 
-**Next concrete step:** Phase 0 — build the thin Go analyzer that emits the package import graph, with its fixture module and golden snapshot.
+**Next concrete step:** Phase 0 — build the thin Go analyzer that emits packages, imports, declarations, and diagnostics, with its fixture module and golden snapshot.
