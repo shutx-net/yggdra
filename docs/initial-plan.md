@@ -1,6 +1,6 @@
 # yggdra — Concept and Technical Design
 
-> **Status:** Design only; nothing is implemented yet. Decisions below are settled for the MVP unless listed as open in §12.  
+> **Status:** Phase 0 is done: the Go analyzer and its fixtures exist; the core and the viewer do not. Decisions below are settled for the MVP unless listed as open in §12.  
 > **Rules:** This document gives the design and its reasons. The rules an implementation must follow are in [contract.md](contract.md) and [go-analyzer.md](go-analyzer.md), and they win where this document differs.  
 > **Name:** `yggdra` (project and CLI)  
 > **Initial target:** Structural analysis and interactive exploration of Go projects, on Linux  
@@ -310,10 +310,40 @@ So raylib with ImGui requires a custom or community `rlgl` backend, and that int
 
 - Write the v0 contract document ([contract.md](contract.md)). Done.
 - Pin the toolchains (§11). Done.
-- Build a thin Go analyzer that emits packages, `imports` edges, declaration nodes, and diagnostics, deterministically ([go-analyzer.md](go-analyzer.md)). It type-checks, because a declaration's kind depends on its underlying type, but it emits no `calls` edges yet.
-- Add a small Go module as a fixture, with a golden snapshot, plus valid and invalid snapshot samples (§11).
-- Generate snapshots of one or two real, mid-sized open-source Go projects for viewer evaluation, and record their names and commits in this document. The snapshots are generated locally and not committed.
-- Document the commands that build, test, and format the code, and the command that regenerates the golden snapshots, in [development.md](development.md), in the same change as the first code.
+- Build a thin Go analyzer that emits packages, `imports` edges, declaration nodes, and diagnostics, deterministically ([go-analyzer.md](go-analyzer.md)). It type-checks, because a declaration's kind depends on its underlying type, but it emits no `calls` edges yet. Done.
+- Add a small Go module as a fixture, with a golden snapshot, plus valid and invalid snapshot samples (§11). Done: six fixture modules, five golden snapshots, four valid samples, and 60 invalid samples with their manifest.
+- Generate snapshots of one or two real, mid-sized open-source Go projects for viewer evaluation, and record their names and commits in this document. The snapshots are generated locally and not committed. Done. The two modules below were analyzed with `-goos linux -goarch amd64`, no build tags, and Go 1.27.3:
+
+  | | `golang.org/x/tools` | `modernc.org/sqlite` |
+  | --- | --- | --- |
+  | Version | v0.52.0 | v1.61.1 |
+  | VCS commit | `16517d951552611e7bd358c48ee1051fd0e57b0c` | `014351f110f66c8f485cff948fea608d7dcfafb1` |
+  | Packages: in the module / external | 215 / 89 | 13 / 35 |
+  | Nodes: types / interfaces / functions / methods | 796 / 54 / 1,978 / 2,229 | 68 / 18 / 4,260 / 259 |
+  | Edges (all `imports`) | 2,213 | 112 |
+  | Diagnostics | 31 warnings, no errors | 327 warnings, no errors |
+  | Records | 7,607 | 5,094 |
+  | Stream size | 1,770,564 bytes | 1,076,400 bytes |
+  | Longest line | 2,422 bytes | 3,162 bytes |
+  | Most sites on one edge | 31 | 50 |
+  | Wall time, 8 runs | 0.8 to 1.0 s | 1.3 to 1.6 s |
+  | Peak memory, 8 runs | 305 to 347 MiB | 380 to 388 MiB |
+
+  - All 358 warnings are `excluded by the build configuration`, and the streams have no `calls` edges. Against the defaults of [contract.md](contract.md#limits), the longest line is 3,162 bytes of 16 MiB, the most records are 7,607 of 4,000,000, and the largest stream is 1,770,564 bytes of 1 GiB.
+  - Both streams pass a throwaway checker of the rules and the canonical form of [contract.md](contract.md), which is not in the repository. Wall time is that of a whole run on a warm module cache, and peak memory is the largest resident set of the analyzer or one of its `go` commands.
+  - A second run gives identical bytes, and so does a run on a writable copy of each module in another directory.
+  - In sqlite, 40 of the 53 `init` function IDs carry a `#N` suffix, because several `init` functions share a file (§12, question 5). No ID occurs twice in either stream.
+  - Both modules are read from the module cache, `$(go env GOMODCACHE)/<module>@<version>`, where `go mod download <module>@<version>` puts a module. The commits are the `Origin.Hash` of `$(go env GOMODCACHE)/cache/download/<module>/@v/<version>.info`.
+  - The analyzer runs with `GOPROXY=off`. For `golang.org/x/tools`, one `go mod download` run in its directory, outside the analyzer and from `proxy.golang.org` only, fetched the four modules that the cache lacked: `github.com/google/go-cmp` v0.6.0, `github.com/yuin/goldmark` v1.4.13, `golang.org/x/net` v0.61.0, and `golang.org/x/telemetry` v0.0.0-20261009151841-97e8ea77aa2a. Before that, the analyzer wrote an empty graph with one `error` diagnostic for this module. The sqlite module and its dependencies were already in the cache.
+  - To regenerate, build the analyzer ([development.md](development.md#go-analyzer)), then run these from `plugins/go-analyzer`, with `$out` set to a directory outside the repository:
+
+    ```bash
+    mod=$(go env GOMODCACHE)
+    (cd "$mod/golang.org/x/tools@v0.52.0" && GOWORK=off GOFLAGS= GOPROXY=https://proxy.golang.org go mod download)
+    ./go-analyzer -goos linux -goarch amd64 "$mod/golang.org/x/tools@v0.52.0" > "$out/x-tools-v0.52.0.jsonl"
+    ./go-analyzer -goos linux -goarch amd64 "$mod/modernc.org/sqlite@v1.61.1" > "$out/modernc-sqlite-v1.61.1.jsonl"
+    ```
+- Document the commands that build, test, and format the code, and the command that regenerates the golden snapshots, in [development.md](development.md), in the same change as the first code. Done.
 
 **Completion criterion:** The analyzer reproduces the golden snapshot byte for byte, and a snapshot of a real project exists.
 
@@ -359,7 +389,7 @@ Real data comes first because layout decisions made on a hand-written toy graph 
 
 ## 10. Proposed Repository Layout
 
-Only `docs/` and the Nix flake exist so far.
+`docs/`, the Nix flake, `plugins/go-analyzer/`, and `fixtures/` exist so far.
 
 ```text
 yggdra/
@@ -441,4 +471,4 @@ Tests live next to the code they test.
 
 ---
 
-**Next concrete step:** Phase 0 — build the thin Go analyzer that emits packages, imports, declarations, and diagnostics, with its fixture module and golden snapshot.
+**Next concrete step:** Phase 1 — record its time box, the comparison tasks, and the fragility criteria in this document (§9), then start the raylib + Dear ImGui spike.

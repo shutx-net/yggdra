@@ -195,7 +195,7 @@ The core rejects a stream that breaks any rule in this document. It stops at the
 
 ## Limits
 
-The same limits apply to an analyzer's output and to a saved snapshot. They are parameters of the reader, so tests can exceed small limits without large fixtures. The defaults below are provisional. They will be revised once snapshots of real projects have been measured (Phase 0).
+The same limits apply to an analyzer's output and to a saved snapshot. They are parameters of the reader, so tests can exceed small limits without large fixtures. The defaults below were checked against the snapshots of two real projects, which stay far below them ([initial-plan.md §9](initial-plan.md#9-implementation-sequence) gives the measurements). Those snapshots have no `calls` edges yet, so the defaults are revisited once calls are extracted (design Phase 3).
 
 | Limit | Default |
 | --- | --- |
