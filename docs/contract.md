@@ -190,10 +190,12 @@ The core rejects a stream that breaks any rule in this document. It stops at the
 - A count mismatch is reported on the line of `complete`.
 - A truncated stream is reported on the line where it ends: the line without a line feed, or the line after the last one.
 - When a stream breaks several rules, which one a reader finds first is not specified beyond the order given for the [header](#header). Each invalid sample in the fixtures therefore breaks exactly one rule.
+- `fixtures/snapshots/invalid/manifest.json` lists every invalid sample by `file`, with the `rule` that a reader must report and the 1-based `line` of the violation. For `limit-exceeded` samples it also gives the reader `limits` (`line_length`, `records`, `stream_size`, `nesting_depth`) under which the sample is read.
+- `fixtures/snapshots/valid` and `fixtures/snapshots/golden` hold streams that every reader must accept.
 
 ## Limits
 
-The same limits apply to an analyzer's output and to a saved snapshot. They are parameters of the reader, so tests can exceed small limits without large fixtures. The defaults below are provisional. They will be revised once snapshots of real projects have been measured (Phase 0).
+The same limits apply to an analyzer's output and to a saved snapshot. They are parameters of the reader, so tests can exceed small limits without large fixtures. The defaults below were checked against the snapshots of two real projects, which stay far below them ([initial-plan.md §9](initial-plan.md#9-implementation-sequence) gives the measurements). Those snapshots have no `calls` edges yet, so the defaults are revisited once calls are extracted (design Phase 3).
 
 | Limit | Default |
 | --- | --- |

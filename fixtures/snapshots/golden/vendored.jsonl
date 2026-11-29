@@ -1,0 +1,6 @@
+{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.3","goarch":"amd64","goos":"linux","module":"example.com/vendored"}}
+{"type":"node","id":"go:example.com/dep","kind":"package","name":"dep","external":true}
+{"type":"node","id":"go:example.com/vendored","kind":"package","name":"vendored","dir":"."}
+{"type":"node","id":"go:example.com/vendored#Greet","kind":"function","name":"Greet","parent":"go:example.com/vendored","loc":{"file":"vendored.go","line":7,"col":6}}
+{"type":"edge","kind":"imports","source":"go:example.com/vendored","target":"go:example.com/dep","certainty":"established","sites":[{"file":"vendored.go","line":4,"col":8}]}
+{"type":"complete","nodes":3,"edges":1,"diagnostics":0}

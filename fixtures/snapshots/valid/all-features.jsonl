@@ -1,0 +1,35 @@
+{"type":"header","schema_version":0,"analyzer":{"name":"example","version":"0.1.0"},"context":{"build_tags":["integration","linux"],"cgo_enabled":false,"excluded_dirs":[],"mode":"full"}}
+{"type":"node","id":"app","kind":"package","name":"app","dir":"."}
+{"type":"node","id":"app#Run","kind":"function","name":"Run","parent":"app","loc":{"file":"main.go","line":12,"col":6}}
+{"type":"node","id":"app#Server","kind":"type","name":"Server","parent":"app","loc":{"file":"server.go","line":8,"col":6}}
+{"type":"node","id":"app#Server.Start","kind":"method","name":"Start","parent":"app#Server","loc":{"file":"server.go","line":14,"col":18}}
+{"type":"node","id":"app#Store","kind":"interface","name":"Store","parent":"app","loc":{"file":"store.go","line":5,"col":6}}
+{"type":"node","id":"app#Store.Get","kind":"method","name":"Get","parent":"app#Store","loc":{"file":"store.go","line":6,"col":2}}
+{"type":"node","id":"app/sub/dir","kind":"package","name":"dir","dir":"sub/dir"}
+{"type":"node","id":"app/sub/dir#Load","kind":"function","name":"Load","parent":"app/sub/dir","loc":{"file":"sub/dir/load.go","line":7,"col":6}}
+{"type":"node","id":"app/sub/dir#Nihongo","kind":"type","name":"日本語","parent":"app/sub/dir","loc":{"file":"sub/dir/text.go","line":4,"col":6}}
+{"type":"node","id":"app/sub/dir#Size","kind":"type","name":"Größe","parent":"app/sub/dir","loc":{"file":"sub/dir/text.go","line":9,"col":6}}
+{"type":"node","id":"app/sub/dir#cafe","kind":"function","name":"caf\u00e9","parent":"app/sub/dir","loc":{"file":"sub/dir/text.go","line":14,"col":6}}
+{"type":"node","id":"app/sub/dir#clef","kind":"function","name":"clef\ud834\udd1e","parent":"app/sub/dir","loc":{"file":"sub/dir/text.go","line":18,"col":6}}
+{"type":"node","id":"ext","kind":"package","name":"ext","external":true}
+{"type":"node","id":"ext#Client","kind":"type","name":"Client","parent":"ext","external":true}
+{"type":"node","id":"ext#Client.Do","kind":"method","name":"Do","parent":"ext#Client","external":true}
+{"type":"edge","kind":"calls","source":"app","target":"app/sub/dir#Load","certainty":"established","sites":[{"file":"main.go","line":5,"col":10}]}
+{"type":"edge","kind":"imports","source":"app","target":"app/sub/dir","certainty":"established","sites":[{"file":"main.go","line":4,"col":2},{"file":"server.go","line":5,"col":2},{"file":"store.go","line":3,"col":2}]}
+{"type":"edge","kind":"imports","source":"app","target":"ext","certainty":"established","sites":[{"file":"main.go","line":3,"col":2},{"file":"server.go","line":4,"col":2}]}
+{"type":"edge","kind":"calls","source":"app#Run","certainty":"unresolved","sites":[{"file":"main.go","line":20,"col":3},{"file":"main.go","line":22,"col":9}]}
+{"type":"edge","kind":"calls","source":"app#Run","target":"app#Server.Start","certainty":"established","sites":[{"file":"main.go","line":15,"col":10}]}
+{"type":"edge","kind":"calls","source":"app#Run","target":"app#Store.Get","certainty":"established","sites":[{"file":"main.go","line":17,"col":11}]}
+{"type":"edge","kind":"calls","source":"app#Run","target":"app/sub/dir#Load","certainty":"established","sites":[{"file":"main.go","line":16,"col":14}]}
+{"type":"edge","kind":"calls","source":"app#Server.Start","target":"ext#Client.Do","certainty":"established","sites":[{"file":"server.go","line":16,"col":12}]}
+{"type":"edge","kind":"imports","source":"app/sub/dir","target":"ext","certainty":"established","sites":[{"file":"sub/dir/load.go","line":3,"col":2}]}
+{"type":"diagnostic","severity":"error","message":"analysis is incomplete"}
+{"type":"diagnostic","severity":"warning","message":"2 files excluded by build constraints"}
+{"type":"diagnostic","severity":"error","message":"bad escape \"\\q\" in string\nexpected \\n or \\t","loc":{"file":"broken.go"}}
+{"type":"diagnostic","severity":"warning","message":"file excluded by build constraints","loc":{"file":"main.go"}}
+{"type":"diagnostic","severity":"error","message":"unresolved import","loc":{"file":"main.go","line":3}}
+{"type":"diagnostic","severity":"warning","message":"unused import","loc":{"file":"main.go","line":3}}
+{"type":"diagnostic","severity":"error","message":"undefined: Cache","loc":{"file":"main.go","line":12,"col":6}}
+{"type":"diagnostic","severity":"warning","message":"shadowed declaration","loc":{"file":"main.go","line":12,"col":6}}
+{"type":"diagnostic","severity":"error","message":"line is too long","loc":{"file":"sub/dir/load.go","line":1,"col":2147483647}}
+{"type":"complete","nodes":15,"edges":9,"diagnostics":9}

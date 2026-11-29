@@ -1,0 +1,14 @@
+{"type": "header", "analyzer": {"version": "1", "name": "example"}, "schema_version": 0, "context": {"mode": "full", "excluded_dirs": [], "build_tags": ["a", "b"]}}
+{"id": "p#T.M", "type": "node", "kind": "method", "name": "M", "parent": "p#T", "loc": {"col": 17, "file": "p/t.go", "line": 8}}
+{"type": "node", "id": "p#T", "kind": "type", "name": "T", "parent": "p", "loc": {"file": "p/t.go", "line": 5, "col": 6}}
+{"type": "node", "id": "p#F", "kind": "function", "name": "F", "loc": {"file": "p/f.go", "line": 3, "col": 6}, "parent": "p"}
+{"type": "node", "id": "ext", "kind": "package", "name": "ext", "external": true}
+{"type": "node", "id": "p", "kind": "package", "name": "p", "dir": "p"}
+{"type": "edge", "source": "p#F", "kind": "calls", "target": "p#T.M", "certainty": "established", "sites": [{"file": "p/f.go", "line": 9, "col": 4}, {"file": "p/f.go", "line": 4, "col": 2}]}
+{"type": "edge", "kind": "calls", "source": "p#F", "certainty": "unresolved", "sites": [{"file": "p/f.go", "line": 6, "col": 3}]}
+{"type": "edge", "kind": "imports", "source": "p", "target": "ext", "certainty": "established", "sites": [{"file": "p/t.go", "line": 3, "col": 2}, {"file": "p/f.go", "line": 3, "col": 2}]}
+{"type": "diagnostic", "severity": "warning", "message": "unused import \u0061", "loc": {"file": "p/t.go", "line": 3}}
+{"type": "diagnostic", "severity": "warning", "message": "unused import \u0061", "loc": {"file": "p/t.go", "line": 3}}
+{"type": "diagnostic", "severity": "error", "message": "undefined: x", "loc": {"file": "p/f.go", "line": 5, "col": 3}}
+{"type": "diagnostic", "severity": "error", "message": "see docs\/guide"}
+{"type": "complete", "nodes": 5, "edges": 3, "diagnostics": 4}

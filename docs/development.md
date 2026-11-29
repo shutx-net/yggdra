@@ -34,6 +34,45 @@ nix fmt
 nix flake check --all-systems
 ```
 
+## Go Analyzer
+
+The Go analyzer is the Go module in `plugins/go-analyzer`. The repository root has no `go.mod`, so run these commands from that directory, inside the dev shell:
+
+```bash
+cd plugins/go-analyzer
+go build                           # writes ./go-analyzer, which .gitignore ignores
+go test ./...
+go test -count=1 ./...             # the same, ignoring the test cache
+go vet ./...
+gofmt -l .                         # lists the files that need formatting
+gofmt -w .                         # formats them
+go test -run TestGolden -update .  # rewrites the golden snapshots
+```
+
+- `go test` builds no analyzer binary. The tests run the real `go` command on the fixture modules and on temporary modules, and they need no network and nothing outside the dev shell and the repository. The golden tests fix `-goos` and `-goarch`, so they pass on any host.
+- The test cache does not see `fixtures/`, which lies outside the analyzer's module. After changing anything there, run `go test -count=1 ./...`.
+- Golden snapshots are never edited by hand, and each change made by `-update` is reviewed against [go-analyzer.md](go-analyzer.md#tests). Every golden snapshot records the full version of the `go` command as `go_version`, so a change of the pinned Go version (see Tool Versions) changes all of them. Regenerate them in the same change.
+- The analyzer's own dependencies, `golang.org/x/mod` and `golang.org/x/tools`, resolve from the module cache. The first build or test on a machine that lacks them fetches them from the module proxy, and nothing else in these commands uses the network. `go mod tidy -diff` checks `go.mod` and `go.sum`. Tidy also loads the tests of dependencies, so `go.sum` lists `github.com/google/go-cmp`, which only the tests of `golang.org/x/tools` import. With `GOPROXY=off`, the check works only when the module cache holds that module.
+
+To run the analyzer on a module, build it and pass the module's directory. The record stream goes to stdout, so redirect it into a file outside the repository to keep it. The flags are listed in [go-analyzer.md](go-analyzer.md#command-line). This run compares its output with a golden snapshot and prints nothing when they are equal:
+
+```bash
+./go-analyzer -goos linux -goarch amd64 ../../fixtures/go/basic | cmp - ../../fixtures/snapshots/golden/basic.jsonl
+```
+
+The fixtures are in `fixtures/`:
+
+| Path | Holds |
+| --- | --- |
+| `fixtures/go/<module>` | The modules that the analyzer reads. `dep` and `brokendep` are reached through `replace` directives and are not analyzed by themselves |
+| `fixtures/snapshots/golden` | The analyzer's expected output for those modules, one `<name>.jsonl` each, compared byte for byte |
+| `fixtures/snapshots/valid` | Streams that every reader must accept. `noncanonical.jsonl` is valid but breaks the canonical form on purpose |
+| `fixtures/snapshots/invalid` | Streams that every reader must reject, each breaking one rule. `manifest.json` gives the expected `rule` and 1-based `line` of each, and the `limits` of the `limit-exceeded` samples |
+
+- Nothing in the repository reads `valid` and `invalid` yet. The core's validator will ([initial-plan.md, §11](initial-plan.md#11-toolchain-and-testing)).
+- The samples are byte-exact: `invalid-utf8.jsonl` holds an invalid UTF-8 byte, and `truncated-no-final-line-feed.jsonl` lacks its final line feed. Do not let an editor or a git attribute (`eol`, `text=auto`) normalize files under `fixtures/`.
+- Do not run `gofmt -w` on `fixtures/go`. `basic/wide.go` is unformatted on purpose, and `broken/parseerr/parseerr.go` does not parse. Every other Go file there is formatted.
+
 ## raylib Under Nix
 
 - The upstream Odin distribution bundles prebuilt raylib libraries. nixpkgs' Odin deletes them and links `vendor:raylib` against the system raylib instead. The shell provides nixpkgs' raylib, and the shell's linker wrapper records its store path in the runpath of programs built there, so they run without `LD_LIBRARY_PATH`.
