@@ -351,7 +351,55 @@ Real data comes first because layout decisions made on a hand-written toy graph 
 
 ### Phase 1 — Risk Spikes (time-boxed)
 
-- Before starting, record in this document the length of the time box, the tasks on which the 2D and 3D views are compared (for example, "list every package that depends on X" and "follow a path from A to B"), and what would make the raylib integration count as fragile.
+- Before starting, record in this document the length of the time box, the tasks on which the 2D and 3D views are compared (for example, "list every package that depends on X" and "follow a path from A to B"), and what would make the raylib integration count as fragile. Done. The parameters below were set on 2026-11-30, before any spike code existed.
+
+  - **Time box.** The box is 5 working days, from the start of work on the spike harness to the decision step. The raylib + Dear ImGui integration may be sent back for a new plan at most twice, whether the cause is a needed change of approach, a missing tool or permission, or a failure whose cause is not found. If a fragility criterion is still unmet after the second return, or when the box runs out, raylib counts as fragile and the fallback of §8 is taken: keep Dear ImGui and replace raylib with SDL3 or GLFW plus OpenGL.
+  - **Fragility criteria.** raylib counts as fragile when any of these is unmet.
+
+    | ID | Area | Met when | Evidence |
+    | --- | --- | --- | --- |
+    | F1 | Build | A clean checkout builds the spike in the dev shell with only the commands in [development.md](development.md). The build needs no override or patch of a Nix package, no `LD_LIBRARY_PATH` or other run-time environment fix, and no change to vendored code beyond those recorded in `third_party/README.md`. Declaring `rlgl` procedures against the system raylib is expected and does not count, because `vendor:raylib/rlgl` does not link under nixpkgs' Odin (verified). | The log of a build from a clean checkout, and `third_party/README.md` |
+    | F2 | Platforms | On Wayland and on X11, raylib's log names the expected GLFW platform (`PLATFORM: DESKTOP (GLFW - Wayland)` or `PLATFORM: DESKTOP (GLFW - X11)`) and the radeonsi renderer. The scripted runs exit 0, and so do 10 consecutive short runs per platform, each with a non-blank screenshot. There is no crash, hang, or log line at WARNING or above, except GLFW error 65548. A Wayland client can neither read nor set its window position, and raylib logs that error for it. | The logs, exit codes, and screenshots of the runs |
+    | F3 | Rendering | In the screenshots of both platforms, Dear ImGui text is legible, clipping is correct, and the panel and the 3D scene compose correctly. Both survive a window resize. `imgui.CHECKVERSION` passes. | Screenshots of both platforms before and after a resize, and the log of the run |
+    | F4 | Input | The project owner tries these by hand on both platforms: opening tree nodes by click, scrolling the panel, typing into the text input (letters, Backspace, arrows, Enter; Escape does not quit), resizing the window, and orbit, pan, and zoom in the view. While the pointer or the keyboard focus is in the panel, the camera does not move. | The project owner's hands-on check |
+    | F5 | Frame time | With the whole `golang.org/x/tools` snapshot drawn (every node and import edge) at 1280 x 800 without vsync, the median frame time is at most 16.7 ms, in 2D and in 3D. | Frame-time measurements of both views |
+    | F6 | Glue | The Dear ImGui backend uses only raylib's public API and the `rlgl` procedures that libraylib exports, never GLFW handles or raylib internals. It needs at most two workarounds for raylib or GLFW defects, and each one is recorded. | The backend's source, and the recorded workarounds |
+
+    HiDPI is not judged, because the only display is one 1920 x 1200 panel at scale 1.
+  - **Platforms.** Wayland is the KDE session as it is. X11 is XWayland, selected with `XDG_SESSION_TYPE=x11` while `DISPLAY` is set. raylib's log then names `PLATFORM: DESKTOP (GLFW - X11)`, and without it `PLATFORM: DESKTOP (GLFW - Wayland)` (verified). Unsetting `WAYLAND_DISPLAY` does not switch to X11, because `libwayland` then connects to `wayland-0`, and raylib still logs Wayland (verified). A real Plasma X11 session (`startplasma-x11` is installed) is optional and is checked only if the project owner wants it.
+  - **Comparison.** The tasks run on `golang.org/x/tools` v0.52.0 and `modernc.org/sqlite` v1.61.1, the snapshots of Phase 0. The 2D view is the containment layout seen from the top, with the third axis unused. The 3D view offers two meanings for the third axis:
+    - **Import layer.** A package's height is the length of its longest import chain, from 0 to 9 in x/tools.
+    - **Containment depth.** Each containment level is a terrace above its parent.
+
+    Each timed task is done once in 2D and once in 3D with import layer. The two views get different but equivalent targets, so that the second attempt is not answered from memory, and which view goes first alternates between tasks. Per task, an in-app timer gives the seconds, and the correctness and a note are recorded. The panel never lists importers or imports. During the timed tasks it runs in task mode, where its tree stops at packages, so the answers, including the method counts, come from the view. Package names are relative to the module path, and the answers were found on the snapshots when the tasks were set.
+
+    | Task | What is done | 2D target | 3D target | Data set | Recorded |
+    | --- | --- | --- | --- | --- | --- |
+    | T1 fan-in | List every package of the module that imports the target | `go/ssa`: 14 importers | `go/analysis/singlechecker`: 13 importers | x/tools | Seconds, correctness, a note |
+    | T2 path | Find the shortest import path between two packages | `cmd/bundle` to `internal/event/core`: 4 hops, unique (`cmd/bundle`, `go/packages`, `internal/gocommand`, `internal/event`, `internal/event/core`) | `cmd/callgraph` to `go/types/objectpath`: 4 hops, unique (`cmd/callgraph`, `go/packages`, `go/gcexportdata`, `internal/gcimporter`, `go/types/objectpath`) | x/tools | Seconds, correctness, a note |
+    | T3 locate | Find every type with the given name and say which has more methods | `Cursor`: `go/ast/astutil` has 9 methods and `go/ast/inspector` has 24 | `Program`: `go/loader` has 3 and `go/ssa` has 17 | x/tools | Seconds, correctness, a note |
+    | T4 overview (untimed) | Judge whether the containment layout stays readable at the overview and after zooming into the largest package | The 2D view | The 3D view, once with each meaning | x/tools, and sqlite, whose package `lib` holds 3,857 of its 4,653 nodes | A judgment per view and meaning, and a note |
+  - **Judgment.** The screenshots and measurements come first. Then the project owner runs the spike by hand on Wayland and X11 with this task list. That run is also the only check of F4, because no input-injection tool such as `xdotool` or `ydotool` is installed. The project owner then states both decisions of the completion criterion, and they are recorded in this document.
+  - **Dear ImGui** (§12, question 15). The sources and the Odin bindings are vendored copies under `third_party/`, with no change to the flake. Two archives are fetched, once each over HTTPS, into new empty directories outside the repository, and nothing in them is executed. The project owner approved these two downloads and no others.
+
+    | Source | Pinned at | License |
+    | --- | --- | --- |
+    | `odin-imgui`: gitlab.com/L-4/odin-imgui | Commit `bbb0a7c6ed72dc80444eee6ce05238b55937dd53` of 2026-11-17 | MIT |
+    | Dear ImGui: github.com/ocornut/imgui | Tag `v1.93.0-docking`, commit `b916186e66aa3c02b72c6ca17455516512ed8049` | MIT |
+
+    - `odin-imgui` commits the generated bindings for Dear ImGui v1.93.0-docking, so neither Python nor `dear_bindings` is needed. The shell's `g++` and `ar` build the static library, so clang is not needed either.
+    - Kept: `third_party/imgui/`, Dear ImGui's core sources and license, unmodified; and `third_party/odin-imgui/`, the package files the spike needs. The one local change is in `imgui.odin`, whose foreign import `system:c++` becomes `system:stdc++`, because libc++ is neither in the dev shell nor in the local Nix store.
+    - The change that adds these files records the sources, commits, archive checksums, licenses, kept files, and that local change in `third_party/README.md`, and links it from [AGENTS.md](../AGENTS.md).
+    - `third_party/build-imgui.sh` compiles the static library with `g++` into `third_party/odin-imgui/imgui_linux_x64.a`, which git ignores.
+    - The backend that connects Dear ImGui to raylib is written in Odin in the spike, on `rlgl` and raylib's input procedures.
+  - **Spike code.** The spike is `spikes/phase1-viewer/` (package `main`), and its headless part is `spikes/phase1-viewer/model/`: the snapshot reader, the containment layout, and their tests. Nothing is added under `core/`, so a negative result removes nothing there. In every outcome, the pull request is merged with a merge commit and contains the docs (the parameters, the results, and the decisions), `LICENSE`, `third_party/`, and the spike as the record of the evidence, documented as throwaway. `third_party/` stays in every outcome, because the fallback keeps Dear ImGui.
+
+    | Outcome | What follows |
+    | --- | --- |
+    | raylib stays | Phase 2 builds `core/` fresh and uses the spike only as a reference. The reader is rewritten to the validation rules of [contract.md](contract.md), not promoted. |
+    | raylib is fragile | The spike stays as the record of the failure. Its `model` package and screenshot harness are what a fallback spike reuses. |
+    | The third axis is dropped | The 3D code stays only in the spike. |
+
 - raylib + Dear ImGui in Odin on NixOS/KDE, under Wayland and X11: a window, a 3D scene, and one panel with a tree and a text input.
 - Load a real snapshot, apply the containment layout, and compare 2D with 3D.
 
@@ -438,7 +486,7 @@ Tests live next to the code they test.
 | 13 | Does `open` keep a snapshot, and what is the exit status of `scan` when the snapshot has error diagnostics? | Phase 2 |
 | 14 | What should happen when the `go` command is newer than the Go release the analyzer was built with? In the dev shell both come from the same pin. | Before the analyzer runs outside the dev shell |
 | 15 | How are the Dear ImGui bindings kept in the repository? Building them needs clang and Python, and generated build artifacts are not committed. | Phase 1 |
-| 16 | Which license does the project use? | Before third-party code is vendored (Phase 1) |
+| 16 | Which license does the project use? | Resolved in Phase 1: MIT, in [LICENSE](../LICENSE) |
 | 17 | Should a directory whose Go files are all excluded by the configuration leave a warning? The `go` command does not report it ([go-analyzer.md](go-analyzer.md#packages)). | Phase 4 |
 
 **Reconsideration trigger:** If Phase 1 shows that UI work, rendering, or NixOS compatibility is significantly harder than expected, replace the rendering layer first (§8). The analyzer and the contract are unaffected.
@@ -471,4 +519,4 @@ Tests live next to the code they test.
 
 ---
 
-**Next concrete step:** Phase 1 — record its time box, the comparison tasks, and the fragility criteria in this document (§9), then start the raylib + Dear ImGui spike.
+**Next concrete step:** Phase 1 — build the raylib spike harness and the headless containment layout, then add Dear ImGui (§9).
