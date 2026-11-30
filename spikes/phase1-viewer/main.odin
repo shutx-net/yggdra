@@ -1,8 +1,9 @@
 // The Phase 1 spike of docs/initial-plan.md, section 9: a raylib window with a 3D demo scene, a
-// camera with a 2d and a 3d preset, and scripted screenshots. Throwaway code: imported by
-// nothing, and not part of core/. See docs/development.md, "Viewer Spike".
+// camera with a 2d and a 3d preset, a Dear ImGui panel, and scripted screenshots. Throwaway
+// code: imported by nothing, and not part of core/. See docs/development.md, "Viewer Spike".
 package main
 
+import imgui "../../third_party/odin-imgui"
 import "core:flags"
 import "core:fmt"
 import "core:math"
@@ -26,11 +27,12 @@ WINDOW_SIZE_MAX :: 16384
 Options :: struct {
 	frames:      int `usage:"Render this many frames, then exit 0."`,
 	screenshot:  string `usage:"Only with -frames: write the last frame to this PNG file."`,
-	script:      string `usage:"Run a built-in script, then exit 0. Needs -out-dir. Scripts: smoke."`,
+	script:      string `usage:"Run a built-in script, then exit 0. Needs -out-dir. Scripts: smoke, ui."`,
 	out_dir:     string `usage:"Only with -script: the directory for its screenshots, created if missing."`,
 	width:       int `usage:"Window width in pixels. Default 1280."`,
 	height:      int `usage:"Window height in pixels. Default 800."`,
 	max_seconds: f64 `usage:"Stop a -frames or -script run that takes longer than this, with status 4. Default 60."`,
+	imgui_demo:  bool `usage:"Also show Dear ImGui's demo window."`,
 }
 
 // What a valid command line asks for.
@@ -43,6 +45,7 @@ Config :: struct {
 	width:       i32,
 	height:      i32,
 	max_seconds: f64, // 0 for no limit
+	imgui_demo:  bool,
 }
 
 main :: proc() {
@@ -115,6 +118,7 @@ config_from_command_line :: proc() -> Config {
 		}
 	}
 	config.width, config.height = i32(options.width), i32(options.height)
+	config.imgui_demo = options.imgui_demo
 	if !math.is_nan(options.max_seconds) {
 		if !(options.max_seconds > 0) {
 			usage_exit(program, "-max-seconds must be greater than 0")
@@ -190,6 +194,19 @@ run :: proc(config: Config) -> int {
 		rl.SetTargetFPS(60)
 	}
 
+	// The context lives as long as the window. Nothing may be written to the working directory.
+	imgui_context := imgui.CreateContext()
+	io := imgui.GetIO()
+	io.IniFilename = nil
+	io.LogFilename = nil
+	imgui.CHECKVERSION() // Aborts when the bindings and the library disagree about a struct layout
+	fmt.eprintfln("imgui: %s layout check passed", imgui.GetVersion())
+	impl_init()
+	defer {
+		impl_shutdown()
+		imgui.DestroyContext(imgui_context)
+	}
+
 	scene := scene_make()
 	defer scene_destroy(&scene)
 	camera := camera_default()
@@ -199,9 +216,11 @@ run :: proc(config: Config) -> int {
 		scene.bounds_max,
 		{f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())},
 	)
+	ui := ui_make(config.imgui_demo)
 	env := Script_Env {
 		camera = &camera,
 		scene  = &scene,
+		ui     = &ui,
 	}
 	runner := runner_make(config.script, config.out_dir)
 
@@ -251,6 +270,7 @@ run :: proc(config: Config) -> int {
 			input.delta_time = FIXED_FRAME_TIME
 		case:
 			input = {
+				mouse_pos   = NO_POINTER, // Nothing is hovered
 				window_size = window_size,
 				delta_time  = FIXED_FRAME_TIME,
 			}
@@ -259,17 +279,37 @@ run :: proc(config: Config) -> int {
 			}
 		}
 
+		// Dear ImGui sees every input first. While it wants the pointer or the keyboard, the
+		// camera does not.
+		impl_new_frame(input, input.delta_time)
+		imgui.NewFrame()
+		ui_draw(&ui, &camera, scene, input.delta_time)
+		imgui.Render()
+		camera_input := input
+		if io.WantCaptureMouse {
+			camera_input.mouse_delta = {}
+			camera_input.buttons_down = {}
+			camera_input.buttons_pressed = {}
+			camera_input.buttons_released = {}
+			camera_input.wheel = {}
+		}
+		if io.WantCaptureKeyboard {
+			camera_input.keys_pressed = {}
+			camera_input.keys_released = {}
+		}
+
 		viewport := [2]f32{f32(input.window_size.x), f32(input.window_size.y)}
-		camera_update(&camera, input, viewport)
+		camera_update(&camera, camera_input, viewport)
 		raylib_camera := camera_to_raylib(camera)
 
 		rl.BeginDrawing()
 		rl.ClearBackground(BACKGROUND_COLOR)
 		rl.BeginMode3D(raylib_camera)
-		scene_draw(scene)
+		scene_draw(scene, ui.selected)
 		rl.EndMode3D()
 		scene_draw_labels(scene, raylib_camera)
 		draw_overlay(camera.preset, input.delta_time)
+		impl_render(imgui.GetDrawData())
 		if capture_path != "" {
 			if capture_screenshot(capture_path) {
 				if config.has_script {
@@ -302,13 +342,15 @@ finish :: proc(status, frames: int, frame_time_total: time.Duration) -> int {
 	return status
 }
 
+// The overlay lies to the right of the panel.
 draw_overlay :: proc(preset: Camera_Preset, delta_time: f32) {
+	left :: PANEL_WIDTH + 10
 	line := fmt.ctprintf("%s   %.1f ms", camera_preset_name(preset), delta_time * 1000)
-	rl.DrawText(line, 11, 11, 20, rl.BLACK)
-	rl.DrawText(line, 10, 10, 20, rl.RAYWHITE)
+	rl.DrawText(line, left + 1, 11, 20, rl.BLACK)
+	rl.DrawText(line, left, 10, 20, rl.RAYWHITE)
 	hint: cstring = "F2 2d/3d   left drag orbit (3d) or pan (2d)   right drag pan   wheel zoom"
-	rl.DrawText(hint, 11, 36, 10, rl.BLACK)
-	rl.DrawText(hint, 10, 35, 10, rl.LIGHTGRAY)
+	rl.DrawText(hint, left + 1, 36, 10, rl.BLACK)
+	rl.DrawText(hint, left, 35, 10, rl.LIGHTGRAY)
 }
 
 // Write the frame drawn so far to path (absolute) and check that the file exists and has content.

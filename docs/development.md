@@ -75,30 +75,34 @@ The fixtures are in `fixtures/`:
 
 ## Viewer Spike
 
-The viewer spike is the Phase 1 spike of [initial-plan.md §9](initial-plan.md#9-implementation-sequence): a raylib window that tests whether raylib, and later Dear ImGui, work on Wayland and X11 here. It is throwaway code, the Odin package `spikes/phase1-viewer`. It is not part of `core/`, and nothing imports it. Run these commands from the repository root, inside the dev shell:
+The viewer spike is the Phase 1 spike of [initial-plan.md §9](initial-plan.md#9-implementation-sequence): a raylib window with a Dear ImGui panel that tests whether raylib and Dear ImGui work together on Wayland and X11 here. It is throwaway code, the Odin package `spikes/phase1-viewer`. It is not part of `core/`, and nothing imports it. Run these commands from the repository root, inside the dev shell:
 
 ```bash
+sh third_party/build-imgui.sh                                  # builds the Dear ImGui library, once per checkout (see below)
 odin build spikes/phase1-viewer -out:spikes/phase1-viewer/viewer -vet -strict-style  # writes the binary, which .gitignore ignores
 spikes/phase1-viewer/viewer                                    # interactive, on Wayland in a Wayland session
 env XDG_SESSION_TYPE=x11 spikes/phase1-viewer/viewer           # interactive, on X11 (XWayland)
 spikes/phase1-viewer/viewer -script:smoke -out-dir:<dir>       # runs a script that writes screenshots to <dir>
+spikes/phase1-viewer/viewer -script:ui -out-dir:<dir>          # the same for the script that drives the panel
 spikes/phase1-viewer/viewer -frames:30 -screenshot:<file>.png  # draws 30 frames and writes the last one
+spikes/phase1-viewer/viewer -imgui-demo                        # also shows Dear ImGui's demo window
 ```
 
-Without `-frames` and `-script`, the program runs until you close the window with its close button. Escape does nothing. The interactive run asks for vsync and targets 60 frames per second.
+Without `-frames` and `-script`, the program runs until you close the window with its close button. Escape never closes it. The interactive run asks for vsync and targets 60 frames per second.
 
 | Flag | Meaning |
 | --- | --- |
 | `-frames:<n>` | Render `n` frames and exit 0. |
 | `-screenshot:<path>` | Only with `-frames`: write the last frame to this PNG file. A relative path is relative to the working directory. |
-| `-script:<name>` | Run a built-in script and exit 0. It needs `-out-dir` and cannot be combined with `-frames`. The only script is `smoke`. |
+| `-script:<name>` | Run a built-in script and exit 0. It needs `-out-dir` and cannot be combined with `-frames`. The scripts are `smoke` and `ui`. |
 | `-out-dir:<dir>` | Only with `-script`: the directory for the script's screenshots, created if missing. |
 | `-width:<px>`, `-height:<px>` | Size of the window. The defaults are 1280 and 800. |
+| `-imgui-demo` | Also show Dear ImGui's demo window, over the scene. |
 | `-max-seconds:<s>` | Stop a run that takes longer than this, with status 4. The default is 60 for `-frames` and `-script`, and there is no limit otherwise. |
 
 - A command line that the program rejects exits with status 2 and prints the usage on stderr, before a window opens. `-h` prints the usage on stdout and exits 0. The other statuses are 1 (the window, the output directory, or a screenshot failed, or the window was closed before a run ended), 3 (a step of a script failed), and 4 (the watchdog). Every run that opened a window ends with `viewer: frames=<n> mean_frame_ms=<x>` on stderr.
 - `-frames` and `-script` runs ignore the real keyboard and mouse, use a fixed frame time of 1/60 s, and do not ask for vsync. Each run opens a window on the desktop for about a second. Wrap every such run in `timeout`, because a compositor may stop frame callbacks for a window it does not show, and the program's own watchdog cannot fire while a buffer swap blocks.
-- The `smoke` script drives the camera through synthetic input frames, the same path as the mouse. It writes `00-start.png` (3d preset), `01-orbit.png` (after an orbit drag), `02-topdown.png` (2d preset), `03-resized.png` (after the window is resized to 1024 x 640), and `04-zoomed.png` (after wheel steps). If the window does not report the new size within 120 frames, it prints the size it got and exits 3.
+- The `smoke` script drives the camera through synthetic input frames, the same path as the mouse. It writes `00-start.png` (3d preset), `01-orbit.png` (after an orbit drag), `02-topdown.png` (2d preset), `03-resized.png` (after the window is resized to 1024 x 640), and `04-zoomed.png` (after wheel steps). If the window does not report the new size within 120 frames, it prints the size it got and exits 3. Its screenshots include the panel.
 - A screenshot is taken after the frame is completely drawn: the program flushes rlgl's render batch with `rlDrawRenderBatchActive`, then calls `TakeScreenshot` with an absolute path, before `EndDrawing`. Under Wayland the back buffer is undefined after the swap. If the file is missing or empty afterwards, the program exits 1. raylib's own F12 key is still active and writes `screenshotNNN.png` into the working directory. The spike's own captures do not use it.
 - The scene is a ground grid and 36 boxes named `r1c1` to `r6c6`, drawn in the same way in both presets. The ground plane is raylib's X-Z plane and height is raylib's Y. Seen from above, +X is to the right and -Z is up on the screen.
 
@@ -108,6 +112,19 @@ Without `-frames` and `-script`, the program runs until you close the window wit
 | Right or middle drag | Pan in the ground plane | Pan |
 | Wheel | Zoom | Zoom |
 | F2 | Switch to 2d | Switch to 3d |
+
+### Dear ImGui
+
+- Dear ImGui and its Odin bindings are vendored copies in `third_party/`. [third_party/README.md](../third_party/README.md) says where they come from, which files are kept, and what was changed. The spike imports the bindings with the relative path `../../third_party/odin-imgui`.
+- The bindings link a static library, which is built from the vendored sources and is not in git. Run `sh third_party/build-imgui.sh` once after a fresh clone, and again after any change under `third_party/`. It takes about half a minute, needs only the shell's `g++` and `ar`, runs from any directory, and writes `third_party/odin-imgui/imgui_linux_x64.a`, which `.gitignore` ignores. Without the library, building the spike fails at the link step.
+- `imgui.odin` links `system:stdc++`, not `system:c++` as upstream does. The dev shell has no libc++, and the library is built with `g++` against libstdc++. This is the one change to a vendored file.
+- At start, the program creates the Dear ImGui context, switches off its `imgui.ini` and `imgui_log.txt` files, so that nothing is written to the working directory, calls `imgui.CHECKVERSION()`, and logs `imgui: 1.93.0 layout check passed`. A mismatch between the bindings and the library stops the program before that line.
+- The backend is [imgui_impl_raylib.odin](../spikes/phase1-viewer/imgui_impl_raylib.odin). It takes the frame's `Input_Frame`, so a script drives it like the mouse and keyboard, and it draws through the `rlgl` procedures declared in `rlgl.odin` and answers Dear ImGui's texture requests with raylib textures. At shutdown, the program logs `imgui: textures created=<n> updates=<n> destroyed=<n>`.
+- Each frame goes: input, Dear ImGui's new frame, the panel, `imgui.Render`, the camera, the 3D scene, the overlay, the Dear ImGui draw, the screenshot, `EndDrawing`. So the screenshots show the panel.
+- The panel is one Dear ImGui window at the left edge, 260 pixels wide and as high as the window. It has a text input that filters the tree by name, a 2d/3d switch, the frame time, and a tree of the demo scene: a root, one node per row `r1` to `r6`, and one leaf per box. A filter shows the leaves whose name contains it, case-insensitively, and the rows that hold one, and opens those rows. Clicking a leaf selects its box, which the scene draws brighter with a white outline.
+- While Dear ImGui wants the mouse (the pointer is over the panel, or a click started there), the camera ignores the mouse. While it wants the keyboard (the text input is active), the camera ignores keys. Escape never closes the program. In the text input, Escape returns the text to its value when the input became active and ends the editing, and Enter ends the editing and keeps the text.
+- The `ui` script feeds `Input_Frame`s into the backend and waits a few frames after each injection before it asserts what Dear ImGui and the camera did. In order: click the `r2` node (it is open); click the input and type `r2cx` (no name contains it, so the tree has no row); press Backspace (the text is `r2c` and the tree shows only the six boxes of row 2); press Escape (the program still runs, the input is inactive, and the text is empty again); click the input, type `r2c`, and press Enter (the input is inactive and the text stays); click the leaf `r2c3` (it is selected); turn the wheel over the panel (the camera does not change) and over the scene (it zooms); drag in the scene (the orbit changes); resize the window to 1024 x 640 (the panel lies inside it). It writes `00-start.png` to `09-resized.png`, one after each visible change, and exits 3 with `script: <step> failed: <reason>` when an assertion fails. It cannot test the path from the real keyboard and mouse into raylib, because no input-injection tool exists on this machine.
+- The `-frames` runs put the pointer outside the window, so nothing is hovered.
 
 ## raylib Under Nix
 

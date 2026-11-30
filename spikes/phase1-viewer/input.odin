@@ -5,9 +5,40 @@ import rl "vendor:raylib"
 // How many typed characters one frame can carry. Further characters are dropped.
 MAX_TYPED_RUNES :: 16
 
-// The keys the spike uses. Phase 4 adds the keys that Dear ImGui needs.
+// The keys the spike reads: F2 for the camera, and the keys that Dear ImGui needs for text input
+// and for the modifiers.
 Key :: enum {
 	F2,
+	Tab,
+	Left,
+	Right,
+	Up,
+	Down,
+	Page_Up,
+	Page_Down,
+	Home,
+	End,
+	Insert,
+	Delete,
+	Backspace,
+	Space,
+	Enter,
+	Keypad_Enter,
+	Escape,
+	A,
+	C,
+	V,
+	X,
+	Y,
+	Z,
+	Left_Ctrl,
+	Right_Ctrl,
+	Left_Shift,
+	Right_Shift,
+	Left_Alt,
+	Right_Alt,
+	Left_Super,
+	Right_Super,
 }
 Key_Set :: bit_set[Key]
 
@@ -27,7 +58,7 @@ Input_Frame :: struct {
 	buttons_pressed:  Mouse_Button_Set, // Went down in this frame
 	buttons_released: Mouse_Button_Set, // Went up in this frame
 	wheel:            [2]f32, // Wheel steps, positive is away from the user
-	keys_pressed:     Key_Set,
+	keys_pressed:     Key_Set, // Went down in this frame, without the repeats of a held key
 	keys_released:    Key_Set,
 	typed:            [MAX_TYPED_RUNES]rune, // Characters typed in this frame, in order
 	typed_count:      int, // How many entries of typed are set
@@ -37,7 +68,37 @@ Input_Frame :: struct {
 
 @(rodata)
 RAYLIB_KEYS := [Key]rl.KeyboardKey {
-	.F2 = .F2,
+	.F2           = .F2,
+	.Tab          = .TAB,
+	.Left         = .LEFT,
+	.Right        = .RIGHT,
+	.Up           = .UP,
+	.Down         = .DOWN,
+	.Page_Up      = .PAGE_UP,
+	.Page_Down    = .PAGE_DOWN,
+	.Home         = .HOME,
+	.End          = .END,
+	.Insert       = .INSERT,
+	.Delete       = .DELETE,
+	.Backspace    = .BACKSPACE,
+	.Space        = .SPACE,
+	.Enter        = .ENTER,
+	.Keypad_Enter = .KP_ENTER,
+	.Escape       = .ESCAPE,
+	.A            = .A,
+	.C            = .C,
+	.V            = .V,
+	.X            = .X,
+	.Y            = .Y,
+	.Z            = .Z,
+	.Left_Ctrl    = .LEFT_CONTROL,
+	.Right_Ctrl   = .RIGHT_CONTROL,
+	.Left_Shift   = .LEFT_SHIFT,
+	.Right_Shift  = .RIGHT_SHIFT,
+	.Left_Alt     = .LEFT_ALT,
+	.Right_Alt    = .RIGHT_ALT,
+	.Left_Super   = .LEFT_SUPER,
+	.Right_Super  = .RIGHT_SUPER,
 }
 
 @(rodata)

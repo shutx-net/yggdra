@@ -15,6 +15,8 @@ LABEL_FONT_SIZE :: 20 // The default font is 10 pixels high, so multiples of 10 
 BACKGROUND_COLOR :: rl.Color{22, 24, 30, 255}
 WIRE_COLOR :: rl.Color{15, 15, 20, 255}
 LINK_COLOR :: rl.Color{255, 214, 10, 255}
+HIGHLIGHT_COLOR :: rl.WHITE
+HIGHLIGHT_MARGIN :: f32(0.12) // How far the outline of a highlighted box lies outside it
 
 Box :: struct {
 	name:  string,
@@ -75,12 +77,18 @@ box_top :: proc(box: Box, lift: f32) -> [3]f32 {
 	return {center.x, box.max.y + lift, center.z}
 }
 
-// Draw the 3D part. Call it between BeginMode3D and EndMode3D.
-scene_draw :: proc(scene: Scene) {
+// Draw the 3D part. Call it between BeginMode3D and EndMode3D. The box with the index highlight,
+// if any, is drawn brighter and with a white outline a little outside it.
+scene_draw :: proc(scene: Scene, highlight := -1) {
 	rl.DrawGrid(24, 1)
-	for box in scene.boxes {
+	for box, index in scene.boxes {
 		size := box.max - box.min
-		rl.DrawCubeV(box_center(box), size, box.color)
+		if index == highlight {
+			rl.DrawCubeV(box_center(box), size, rl.ColorBrightness(box.color, 0.5))
+			rl.DrawCubeWiresV(box_center(box), size + HIGHLIGHT_MARGIN, HIGHLIGHT_COLOR)
+		} else {
+			rl.DrawCubeV(box_center(box), size, box.color)
+		}
 		rl.DrawCubeWiresV(box_center(box), size, WIRE_COLOR)
 	}
 	// Lines between neighbouring box tops, slightly above the tops so that they do not z-fight.
