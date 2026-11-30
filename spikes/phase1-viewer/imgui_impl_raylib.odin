@@ -238,6 +238,12 @@ impl_render :: proc(draw_data: ^imgui.DrawData) {
 	}
 
 	DrawRenderBatchActive()
+	// Workaround for an rlgl behavior (recorded in docs/development.md): after a flush the first
+	// draw call of the batch keeps the texture of the last draw, which here is the font atlas. A
+	// cube or a line drawn next, in raylib's shapes without a texture of their own, would sample
+	// the atlas at the texture coordinate that the last Dear ImGui vertex left behind, and come
+	// out transparent wherever that is. Saying "the default texture" resets it.
+	SetTexture(GetTextureIdDefault())
 	DisableScissorTest()
 	EnableBackfaceCulling()
 }

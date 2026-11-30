@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "model"
 import rl "vendor:raylib"
 
 // A script drives the program without a user: it feeds synthetic Input_Frame values to the same
@@ -18,11 +19,12 @@ RESIZE_WAIT_FRAMES :: 120
 // pointer", so nothing is hovered.
 NO_POINTER :: [2]f32{-max(f32), -max(f32)}
 
-// What an action or a check can reach. Phase 5 adds fields.
+// What an action or a check can reach.
 Script_Env :: struct {
 	camera:       ^Camera_State,
 	scene:        ^Scene,
 	ui:           ^Ui_State,
+	view:         ^Graph_View, // nil while the demo scene is shown
 	saved_camera: Camera_State, // What save_camera stored, for a later check to compare with
 }
 
@@ -39,16 +41,49 @@ Resize_Window :: struct {
 	size: [2]i32,
 }
 
+// What a Show_View selects: nothing is changed, the selection is cleared, the node with an ID, or
+// the package with the most children.
+Select_Kind :: enum {
+	Keep,
+	Clear,
+	By_Id,
+	Largest_Package,
+}
+
+// What a Show_View frames: nothing, the whole layout, the selection with its highlighted
+// neighbours, or the selection alone.
+Frame_Kind :: enum {
+	Keep,
+	Overview,
+	Selection,
+	Selection_Only,
+}
+
+// Set the view of a loaded graph in one go: the preset (and for 3d the meaning), the fixed
+// orientation, the module edge mode, the selection, and the framing.
+Show_View :: struct {
+	preset:  Camera_Preset,
+	meaning: model.Z_Meaning,
+	select:  Select_Kind,
+	id:      string, // For By_Id
+	frame:   Frame_Kind,
+}
+
 Script_Action :: union {
 	Set_Preset,
 	Resize_Window,
+	Show_View,
 	Script_Proc,
 }
 
 // A place for the pointer. Panel, Filter, Row, Leaf, and Scene are resolved when the step's input
 // is made, from what the panel recorded in the last frame: Filter is the text input, Row and Leaf
 // are tree items (index is the row 0 to 5 or the box index), Panel is the middle of the panel, and
-// Scene is the middle of the window to the right of the panel.
+// Scene is the middle of the window to the right of the panel. With a graph, Box_Top is the
+// middle of the top face of a box of the view (index is the box), Corner is a point at the
+// bottom left of the area right of the panel, Result is a row of the search results, and Tree_Box
+// is the row of the tree for a box (index is the box), Tree_Arrow is the arrow of that row, and
+// Timer is the Start or Stop button of the task timer, as the panel recorded them.
 Target_Kind :: enum {
 	Point,
 	Filter,
@@ -56,11 +91,17 @@ Target_Kind :: enum {
 	Leaf,
 	Panel,
 	Scene,
+	Box_Top,
+	Corner,
+	Result,
+	Tree_Box,
+	Tree_Arrow,
+	Timer,
 }
 
 Target :: struct {
 	kind:  Target_Kind,
-	index: int, // Row or Leaf
+	index: int, // Row, Leaf, Box_Top, Result, or Tree_Box
 	point: [2]f32, // Point
 }
 
@@ -127,16 +168,202 @@ Script :: struct {
 	steps: []Script_Step,
 }
 
-// Build the script of that name. ok is false for a name that is not registered. A new script
-// gets a case here, and its name goes into the usage text of Options.script in main.odin.
-script_make :: proc(name: string, allocator := context.allocator) -> (script: Script, ok: bool) {
+// Build the script of that name. error is "" when it worked, else the reason: the name is not
+// registered, or the snapshot (graph is nil without one) does not have what the script needs. A
+// new script gets a case here, and its name goes into the usage text of Options.script in
+// main.odin.
+script_make :: proc(
+	name: string,
+	graph: ^model.Graph,
+	allocator := context.allocator,
+) -> (
+	script: Script,
+	error: string,
+) {
 	switch name {
 	case "smoke":
-		return script_smoke(allocator), true
+		return script_smoke(allocator), ""
 	case "ui":
-		return script_ui(allocator), true
+		return script_ui(allocator), ""
+	case "tasks":
+		return script_tasks(graph, allocator)
+	case "overview":
+		return script_overview(allocator), ""
+	case "pick":
+		return script_pick(graph, allocator)
 	}
-	return {}, false
+	return {}, fmt.tprintf("unknown script %q", name)
+}
+
+// The views that the `tasks` and `overview` scripts show: 2d, and 3d with each meaning.
+@(rodata)
+SCRIPT_VIEWS := [?]struct {
+	preset:  Camera_Preset,
+	meaning: model.Z_Meaning,
+}{{.Top_Down, .Flat}, {.Orbit, .Import_Layer}, {.Orbit, .Containment_Depth}}
+
+// The module of the snapshot that the `tasks` script needs, and the subjects of the comparison
+// tasks of docs/initial-plan.md, section 9, as node IDs below "go:<module>/".
+TASKS_MODULE :: "golang.org/x/tools"
+
+Task_Subject :: struct {
+	task: string,
+	id:   string,
+}
+
+@(rodata)
+TASK_SUBJECTS := [?]Task_Subject {
+	{"T1", "go/ssa"},
+	{"T1", "go/analysis/singlechecker"},
+	{"T2", "cmd/bundle"},
+	{"T2", "internal/event/core"},
+	{"T2", "cmd/callgraph"},
+	{"T2", "go/types/objectpath"},
+	{"T3", "go/ast/astutil#Cursor"},
+	{"T3", "go/ast/inspector#Cursor"},
+	{"T3", "go/loader#Program"},
+	{"T3", "go/ssa#Program"},
+}
+
+// For each subject of the comparison tasks and each view: select the subject, frame it with its
+// highlighted neighbours, and write <task>-<slug>-<view>.png.
+script_tasks :: proc(
+	graph: ^model.Graph,
+	allocator := context.allocator,
+) -> (
+	script: Script,
+	error: string,
+) {
+	if graph.module != TASKS_MODULE {
+		return {}, fmt.tprintf("-script:tasks needs the snapshot of %s, and this one is of %q", TASKS_MODULE, graph.module)
+	}
+	steps := make([dynamic]Script_Step, 0, len(TASK_SUBJECTS) * len(SCRIPT_VIEWS), allocator)
+	for subject in TASK_SUBJECTS {
+		id := fmt.aprintf("go:%s/%s", TASKS_MODULE, subject.id, allocator = allocator)
+		node, found := model.find_node(graph, id)
+		if !found {
+			return {}, fmt.tprintf("-script:tasks: the snapshot has no node %q", id)
+		}
+		module_prefix := fmt.tprintf("go:%s/", TASKS_MODULE)
+		slug := id_slug(graph.nodes[node].id, module_prefix, allocator)
+		for entry in SCRIPT_VIEWS {
+			name := fmt.aprintf(
+				"%s-%s-%s",
+				subject.task,
+				slug,
+				view_name(entry.preset, entry.meaning),
+				allocator = allocator,
+			)
+			append(
+				&steps,
+				Script_Step {
+					name = name,
+					action = Show_View {
+						preset = entry.preset,
+						meaning = entry.meaning,
+						select = .By_Id,
+						id = id,
+						frame = .Selection,
+					},
+					settle = 3,
+					screenshot = name,
+				},
+			)
+		}
+	}
+	return {name = "tasks", steps = steps[:]}, ""
+}
+
+// The whole layout in each view, then the package with the most children in each view.
+script_overview :: proc(allocator := context.allocator) -> Script {
+	steps := make([dynamic]Script_Step, 0, 2 * len(SCRIPT_VIEWS), allocator)
+	for entry in SCRIPT_VIEWS {
+		name := fmt.aprintf(
+			"overview-%s",
+			view_name(entry.preset, entry.meaning),
+			allocator = allocator,
+		)
+		append(
+			&steps,
+			Script_Step {
+				name = name,
+				action = Show_View {
+					preset = entry.preset,
+					meaning = entry.meaning,
+					select = .Clear,
+					frame = .Overview,
+				},
+				settle = 3,
+				screenshot = name,
+			},
+		)
+	}
+	for entry in SCRIPT_VIEWS {
+		name := fmt.aprintf(
+			"largest-%s",
+			view_name(entry.preset, entry.meaning),
+			allocator = allocator,
+		)
+		append(
+			&steps,
+			Script_Step {
+				name = name,
+				action = Show_View {
+					preset = entry.preset,
+					meaning = entry.meaning,
+					select = .Largest_Package,
+					frame = .Selection_Only,
+				},
+				settle = 3,
+				screenshot = name,
+			},
+		)
+	}
+	return {name = "overview", steps = steps[:]}
+}
+
+// The action of a Show_View step.
+show_view :: proc(env: ^Script_Env, action: Show_View) -> (ok: bool, message: string) {
+	view := env.view
+	if view == nil {
+		return false, "the script needs a loaded snapshot"
+	}
+	camera := env.camera
+	camera.preset = action.preset
+	if action.preset == .Orbit {
+		view.meaning = action.meaning
+	}
+	view.edge_mode = .Module
+	camera_reset_orientation(camera)
+	switch action.select {
+	case .Keep:
+	case .Clear:
+		view_clear_selection(view)
+	case .By_Id:
+		node, found := model.find_node(view.graph, action.id)
+		if !found {
+			return false, fmt.tprintf("the snapshot has no node %q", action.id)
+		}
+		view_select_node(view, node)
+	case .Largest_Package:
+		if view.largest < 0 {
+			return false, "the snapshot has no package"
+		}
+		view_select_node(view, view.largest)
+	}
+	window := [2]f32{f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())}
+	switch action.frame {
+	case .Keep:
+		view_note_fit(view, camera^)
+	case .Overview:
+		view_fit_overview(view, camera, window)
+	case .Selection:
+		view_frame_selection(view, camera, window, true)
+	case .Selection_Only:
+		view_frame_selection(view, camera, window, false)
+	}
+	env.saved_camera = camera^ // For a check of what the step's input does to the camera
+	return true, ""
 }
 
 // Orbit in the 3d preset, switch to 2d, resize the window, zoom. Five screenshots.
@@ -452,6 +679,48 @@ resolve_target :: proc(
 	case .Scene:
 		width, height := f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())
 		return {PANEL_WIDTH + 0.5 * (width - PANEL_WIDTH), 0.5 * height}, true, ""
+	case .Corner:
+		return {PANEL_WIDTH + 8, f32(rl.GetScreenHeight()) - 8}, true, ""
+	case .Box_Top:
+		view := env.view
+		if view == nil || target.index < 0 || target.index >= len(view.fill) {
+			return {}, false, fmt.tprintf("the view has no box %d", target.index)
+		}
+		window := [2]f32{f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())}
+		projector := projector_make(camera_to_raylib(env.camera^, window.y), window)
+		entry := view_draw_of(view, env.camera.preset).boxes[target.index]
+		screen, _, in_front := project(&projector, {entry.center.x, entry.max.y, entry.center.z})
+		if !in_front {
+			return {}, false, fmt.tprintf("the top of box %d is behind the camera", target.index)
+		}
+		return screen, true, ""
+	case .Result:
+		gui := ui.graph
+		if gui == nil || target.index < 0 || target.index >= len(gui.results) {
+			return {}, false, fmt.tprintf("the search shows no result %d", target.index)
+		}
+		return rect_center(gui.result_rects[target.index]), true, ""
+	case .Tree_Box, .Tree_Arrow:
+		gui := ui.graph
+		if gui != nil {
+			for entry in gui.row_rects {
+				if int(entry.box) == target.index {
+					if target.kind == .Tree_Arrow {
+						// The arrow lies at the left end of the row, in its first 16 pixels.
+						return {entry.rect.min.x + 8, 0.5 * (entry.rect.min.y + entry.rect.max.y)},
+							true,
+							""
+					}
+					return rect_center(entry.rect), true, ""
+				}
+			}
+		}
+		return {}, false, fmt.tprintf("the tree shows no row for box %d", target.index)
+	case .Timer:
+		if ui.graph == nil {
+			return {}, false, "the panel has no timer"
+		}
+		return rect_center(ui.graph.timer_rect), true, ""
 	}
 	return {}, false, "unknown target"
 }
@@ -761,6 +1030,8 @@ runner_start_action :: proc(step: Script_Step, env: ^Script_Env) -> (ok: bool, m
 		env.camera.preset = action.preset
 	case Resize_Window:
 		rl.SetWindowSize(action.size.x, action.size.y)
+	case Show_View:
+		return show_view(env, action)
 	case Script_Proc:
 		return action(env)
 	}
@@ -797,4 +1068,345 @@ runner_poll_action :: proc(runner: ^Script_Runner, step: Script_Step) -> (Runner
 		return .Failed, message
 	}
 	return .Running, ""
+}
+
+//
+// The `pick` script: clicks and typing on a loaded graph, with a check after each step. It runs
+// on any snapshot with a package that has a declaration without children, and takes the package
+// with the most children and its first such declaration as its subjects.
+//
+
+// The package with the most children, and its first child that has no children of its own.
+pick_subjects :: proc(graph: ^model.Graph) -> (package_node, leaf: i32) {
+	package_node = largest_package(graph)
+	leaf = -1
+	if package_node < 0 {
+		return
+	}
+	for child in graph.children[package_node] {
+		if len(graph.children[child]) == 0 {
+			leaf = child
+			break
+		}
+	}
+	return
+}
+
+// The name of the first method of the graph, or "".
+first_method_name :: proc(graph: ^model.Graph) -> string {
+	for entry in graph.nodes {
+		if entry.kind == .Method {
+			return entry.name
+		}
+	}
+	return ""
+}
+
+script_pick :: proc(
+	graph: ^model.Graph,
+	allocator := context.allocator,
+) -> (
+	script: Script,
+	error: string,
+) {
+	package_node, leaf := pick_subjects(graph)
+	if package_node < 0 || leaf < 0 {
+		return {}, "-script:pick needs a package with a declaration that has no children"
+	}
+	package_box := len(graph.groups) + int(package_node)
+	leaf_box := len(graph.groups) + int(leaf)
+	id := graph.nodes[package_node].id
+	if len(id) > SEARCH_CAPACITY - 4 {
+		id = id[len(id) - (SEARCH_CAPACITY - 4):] // The end of the ID is the part that differs
+	}
+	method := first_method_name(graph)
+	if len(method) > SEARCH_CAPACITY - 4 {
+		method = method[:SEARCH_CAPACITY - 4]
+	}
+
+	steps := make([dynamic]Script_Step, 0, 12, allocator)
+	append(
+		&steps,
+		Script_Step {
+			name = "selected-overview",
+			action = Show_View{.Top_Down, .Flat, .Largest_Package, "", .Overview},
+			settle = 3,
+			check = check_package_selected,
+		},
+		Script_Step {
+			name = "click-background",
+			ops = ops_of(allocator, Click{Target{kind = .Corner}}),
+			settle = 3,
+			check = check_nothing_selected,
+		},
+		Script_Step {
+			name = "frame-package",
+			action = Show_View{.Top_Down, .Flat, .Largest_Package, "", .Selection_Only},
+			settle = 3,
+			check = check_package_selected,
+		},
+		Script_Step {
+			name = "click-leaf",
+			action = save_camera,
+			ops = ops_of(allocator, Click{Target{kind = .Box_Top, index = leaf_box}}),
+			settle = 3,
+			check = check_leaf_clicked,
+			screenshot = "pick-2d-click-leaf",
+		},
+		Script_Step {
+			name = "click-3d",
+			action = Show_View{.Orbit, .Import_Layer, .Largest_Package, "", .Selection_Only},
+			ops = ops_of(allocator, Click{Target{kind = .Box_Top, index = package_box}}),
+			settle = 3,
+			check = check_click_3d,
+			screenshot = "pick-3d-click",
+		},
+		Script_Step {
+			name = "search",
+			action = Show_View{.Top_Down, .Flat, .Clear, "", .Overview},
+			ops = ops_of(allocator, Click{Target{kind = .Filter}}, Type_Text{id}),
+			settle = 3,
+			check = check_search_first,
+		},
+		Script_Step {
+			name = "search-click",
+			ops = ops_of(allocator, Click{Target{kind = .Result, index = 0}}),
+			settle = 3,
+			check = check_search_clicked,
+			screenshot = "pick-search-click",
+		},
+		// The panel's layout above the tree depends on the selection, so the reset is a step of
+		// its own: the click then finds the rows where they are.
+		Script_Step {
+			name = "tree-reset",
+			action = Show_View{.Top_Down, .Flat, .Clear, "", .Overview},
+			settle = 3,
+			check = check_nothing_selected,
+		},
+		Script_Step {
+			name = "tree-click",
+			ops = ops_of(allocator, Click{Target{kind = .Tree_Box, index = package_box}}),
+			settle = 3,
+			check = check_search_clicked,
+		},
+		// Expanding the largest package opens thousands of rows in a snapshot like sqlite's; the
+		// clipper draws only those on the screen.
+		Script_Step {
+			name = "tree-expand",
+			action = close_package,
+			ops = ops_of(allocator, Click{Target{kind = .Tree_Arrow, index = package_box}}),
+			settle = 3,
+			check = check_tree_expanded,
+			screenshot = "pick-tree-expanded",
+		},
+		Script_Step {
+			name = "timer-start",
+			ops = ops_of(allocator, Click{Target{kind = .Timer}}),
+			settle = 20,
+			check = check_timer_running,
+		},
+		Script_Step {
+			name = "timer-stop",
+			ops = ops_of(allocator, Click{Target{kind = .Timer}}),
+			settle = 3,
+			check = check_timer_stopped,
+		},
+		Script_Step {
+			name = "search-methods",
+			action = clear_search,
+			ops = ops_of(allocator, Click{Target{kind = .Filter}}, Type_Text{method}),
+			settle = 3,
+			check = check_methods_listed,
+		},
+		Script_Step {
+			name = "task-mode",
+			action = set_task_mode,
+			settle = 3,
+			check = check_task_mode,
+		},
+	)
+	return {name = "pick", steps = steps[:]}, ""
+}
+
+check_package_selected :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	package_node, _ := pick_subjects(env.view.graph)
+	selection := env.view.selection
+	if selection.kind != .Node || selection.index != package_node {
+		return false, fmt.tprintf(
+			"the selection is %v, not the package %d",
+			selection,
+			package_node,
+		)
+	}
+	return true, ""
+}
+
+check_nothing_selected :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	if env.view.selection.kind != .None {
+		return false, fmt.tprintf("a click on the background left %v selected", env.view.selection)
+	}
+	return true, ""
+}
+
+// A click on the middle of a leaf selects exactly it (the deepest box there), leaves the camera
+// alone, and the pointer that stays there hovers it.
+check_leaf_clicked :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	view := env.view
+	_, leaf := pick_subjects(view.graph)
+	selection := view.selection
+	if selection.kind != .Node || selection.index != leaf {
+		return false, fmt.tprintf("the click selected %v, not the declaration %d", selection, leaf)
+	}
+	if env.camera^ != env.saved_camera {
+		return false, "a click in the view moved the camera"
+	}
+	if view.hovered != box_of_node(view, leaf) {
+		return false, fmt.tprintf(
+			"the pointer hovers box %d, not the declaration's box",
+			view.hovered,
+		)
+	}
+	return true, ""
+}
+
+// In the 3d view a click on the roof of the package selects the package or what stands on it.
+check_click_3d :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	view := env.view
+	package_node, _ := pick_subjects(view.graph)
+	selection := view.selection
+	if selection.kind != .Node || view.package_of[selection.index] != package_node {
+		return false, fmt.tprintf(
+			"the 3d click selected %v, which is not in package %d",
+			selection,
+			package_node,
+		)
+	}
+	return true, ""
+}
+
+check_search_first :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	package_node, _ := pick_subjects(env.view.graph)
+	gui := env.ui.graph
+	if len(gui.results) == 0 || gui.results[0] != package_node {
+		first := i32(-1)
+		if len(gui.results) > 0 {
+			first = gui.results[0]
+		}
+		return false, fmt.tprintf(
+			"the first of %d search results is node %d, not the package %d",
+			len(gui.results),
+			first,
+			package_node,
+		)
+	}
+	return true, ""
+}
+
+// A click on a search result or on a row of the tree selects the node and frames the camera.
+check_search_clicked :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	package_node, _ := pick_subjects(env.view.graph)
+	selection := env.view.selection
+	if selection.kind != .Node || selection.index != package_node {
+		return false, fmt.tprintf(
+			"the click selected %v, not the package %d",
+			selection,
+			package_node,
+		)
+	}
+	if env.camera^ == env.saved_camera {
+		return false, "the camera did not move to the selection"
+	}
+	return true, ""
+}
+
+result_has_method :: proc(env: ^Script_Env) -> bool {
+	for node in env.ui.graph.results {
+		if env.view.graph.nodes[node].kind == .Method {
+			return true
+		}
+	}
+	return false
+}
+
+check_methods_listed :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	method := first_method_name(env.view.graph)
+	if method == "" {
+		return true, "" // Nothing to list
+	}
+	if env.ui.graph.task_mode {
+		return false, "the task mode is on before the step that turns it on"
+	}
+	if !result_has_method(env) {
+		return false, fmt.tprintf("searching for %q lists no method outside the task mode", method)
+	}
+	return true, ""
+}
+
+// In task mode the tree has no row below a package, and the search lists no method.
+check_task_mode :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	gui := env.ui.graph
+	if len(gui.rows) == 0 {
+		return false, "the tree has no row"
+	}
+	for row in gui.rows {
+		if !row.is_group && env.view.graph.nodes[row.index].kind != .Package {
+			return false, fmt.tprintf("the tree shows the declaration %d in task mode", row.index)
+		}
+	}
+	if result_has_method(env) {
+		return false, "the search lists a method in task mode"
+	}
+	return true, ""
+}
+
+// The package is open in the tree, and the tree lists its children.
+check_tree_expanded :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	package_node, _ := pick_subjects(env.view.graph)
+	gui := env.ui.graph
+	if !gui.open_node[package_node] {
+		return false, "the arrow did not open the package in the tree"
+	}
+	children := len(env.view.graph.children[package_node])
+	if len(gui.rows) < children {
+		return false, fmt.tprintf(
+			"the tree has %d rows for a package of %d children",
+			len(gui.rows),
+			children,
+		)
+	}
+	return true, ""
+}
+
+check_timer_running :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	if !env.ui.graph.timer_running {
+		return false, "the Start button did not start the timer"
+	}
+	return true, ""
+}
+
+// Stopping prints the task-timer line on stdout; the check sees that the timer stopped.
+check_timer_stopped :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	if env.ui.graph.timer_running || env.ui.graph.timer_last < 0 {
+		return false, "the Stop button did not stop the timer"
+	}
+	return true, ""
+}
+
+// Close the package in the tree (an earlier click on one of its declarations opened it).
+close_package :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	package_node, _ := pick_subjects(env.view.graph)
+	env.ui.graph.open_node[package_node] = false
+	env.ui.graph.rows_dirty = true
+	return true, ""
+}
+
+set_task_mode :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	env.ui.graph.task_mode = true
+	env.ui.graph.rows_dirty = true
+	return true, ""
+}
+
+clear_search :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	env.ui.graph.search = {}
+	return true, ""
 }

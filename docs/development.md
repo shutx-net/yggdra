@@ -86,6 +86,10 @@ spikes/phase1-viewer/viewer -script:smoke -out-dir:<dir>       # runs a script t
 spikes/phase1-viewer/viewer -script:ui -out-dir:<dir>          # the same for the script that drives the panel
 spikes/phase1-viewer/viewer -frames:30 -screenshot:<file>.png  # draws 30 frames and writes the last one
 spikes/phase1-viewer/viewer -imgui-demo                        # also shows Dear ImGui's demo window
+spikes/phase1-viewer/viewer -snapshot:<file>.jsonl             # draws a snapshot (2d view) instead of the demo scene
+spikes/phase1-viewer/viewer -snapshot:<file>.jsonl -view:3d -z:layer -select:<node ID>
+spikes/phase1-viewer/viewer -stats -snapshot:<file>.jsonl      # prints statistics as JSON on stdout, opens no window
+spikes/phase1-viewer/viewer -measure:300 -report:<file>.json -snapshot:<file>.jsonl  # frame times of the overview in each view
 ```
 
 Without `-frames` and `-script`, the program runs until you close the window with its close button. Escape never closes it. The interactive run asks for vsync and targets 60 frames per second.
@@ -94,11 +98,19 @@ Without `-frames` and `-script`, the program runs until you close the window wit
 | --- | --- |
 | `-frames:<n>` | Render `n` frames and exit 0. |
 | `-screenshot:<path>` | Only with `-frames`: write the last frame to this PNG file. A relative path is relative to the working directory. |
-| `-script:<name>` | Run a built-in script and exit 0. It needs `-out-dir` and cannot be combined with `-frames`. The scripts are `smoke` and `ui`. |
+| `-script:<name>` | Run a built-in script and exit 0. It needs `-out-dir` and cannot be combined with `-frames`. `smoke` and `ui` run on the demo scene. `tasks`, `overview`, and `pick` need `-snapshot`, and `tasks` the golang.org/x/tools one. |
 | `-out-dir:<dir>` | Only with `-script`: the directory for the script's screenshots, created if missing. |
 | `-width:<px>`, `-height:<px>` | Size of the window. The defaults are 1280 and 800. |
 | `-imgui-demo` | Also show Dear ImGui's demo window, over the scene. |
 | `-max-seconds:<s>` | Stop a run that takes longer than this, with status 4. The default is 60 for `-frames` and `-script`, and there is no limit otherwise. |
+| `-snapshot:<file>` | Load the snapshot and draw its containment layout instead of the demo scene. A snapshot that the reader rejects exits 1 with `viewer: <path>:<line>: <reason>`. |
+| `-view:2d\|3d` | Only with `-snapshot`: the view at the start. The default is `2d`. |
+| `-z:layer\|containment` | Only with `-snapshot`: the meaning of the third axis in the 3d view. The default is `layer`. |
+| `-select:<node ID>` | Only with `-snapshot`: select this node and frame the camera on it. An ID that the snapshot lacks exits 2. |
+| `-task-mode` | Only with `-snapshot`: start in task mode (see below). |
+| `-stats` | Only with `-snapshot`: print one JSON object on stdout, open no window, exit 0. |
+| `-measure:<n>` | Only with `-snapshot`: time `n` frames of the overview in each view, without vsync, and write the report to `-report`. |
+| `-report:<file>` | Only with `-measure`: the file for the JSON report. |
 
 - A command line that the program rejects exits with status 2 and prints the usage on stderr, before a window opens. `-h` prints the usage on stdout and exits 0. The other statuses are 1 (the window, the output directory, or a screenshot failed, or the window was closed before a run ended), 3 (a step of a script failed), and 4 (the watchdog). Every run that opened a window ends with `viewer: frames=<n> mean_frame_ms=<x>` on stderr.
 - `-frames` and `-script` runs ignore the real keyboard and mouse, use a fixed frame time of 1/60 s, and do not ask for vsync. Each run opens a window on the desktop for about a second. Wrap every such run in `timeout`, because a compositor may stop frame callbacks for a window it does not show, and the program's own watchdog cannot fire while a buffer swap blocks.
@@ -113,6 +125,37 @@ Without `-frames` and `-script`, the program runs until you close the window wit
 | Wheel | Zoom | Zoom |
 | F2 | Switch to 2d | Switch to 3d |
 
+### Snapshots in the Viewer
+
+With `-snapshot`, the viewer shows a real snapshot, to compare a 2d view with a 3d view of the containment layout ([initial-plan.md §9](initial-plan.md#9-implementation-sequence)). The snapshot is read, and the layout of every meaning is computed once, before the window opens. Switching the view or the meaning does not compute anything again.
+
+- The headless part is the package `spikes/phase1-viewer/model` (the snapshot reader, the graph with its directory groups and import adjacency, and the layout). It imports only `core:` packages. Test it without a display:
+
+  ```bash
+  odin test spikes/phase1-viewer/model -vet -strict-style                              # fixtures only, about 10 ms
+  YGGDRA_SPIKE_SNAPSHOTS=<dir> odin test spikes/phase1-viewer/model -vet -strict-style  # also the two real snapshots
+  ```
+
+  `<dir>` holds `x-tools-v0.52.0.jsonl` and `modernc-sqlite-v1.61.1.jsonl`, the snapshots of [initial-plan.md §9](initial-plan.md#9-implementation-sequence). Without the variable the real-snapshot test says that it is skipped.
+- The layout puts the whole module in the square `[0, 1000]` x `[0, 1000]` of the model's x and y. The model's x and y are raylib's X and Z, and its z is raylib's Y. The 2d view is the Flat layout seen through the top-down orthographic preset. The 3d view is the chosen meaning, `layer` (a package's height is its import layer, and a declaration stands on its package) or `containment` (each containment level is a terrace above its parent), seen through the orbit preset at a fixed yaw of 45 and pitch of 35 degrees. Both views go through the same drawing code, which draws in passes (all solid boxes, then all outlines, then the edges), because rlgl ends a draw call at each change of primitive.
+- Every group, package, declaration, and method is a box with an outline. The colors say what it is: group slate, package green, external package khaki, type violet, interface pink, function blue, method orange.
+- Import edges are lines between the centers of the package boxes' tops. The edge mode is `module` (the default: between module packages), `all` (also to external packages), or `selection` (only the selection's edges). With a selection, what it imports and its outgoing edges are orange, what imports it and its incoming edges are cyan, the selection is magenta, and everything else is dimmed. A selected declaration or method shows the edges of its package. In mode `module`, external packages are neither colored nor framed.
+- A package's name is drawn when its box is large enough on the screen to hold it, and always for the selection and the highlighted packages. Names of declarations, methods, and groups follow the same rule, so they appear when zoomed in far enough. A name that would overlap one drawn before it is left out. Hovering a box shows its name, kind, and ID. A click (press and release without a drag) selects the nearest box under the pointer, the deepest one when boxes nest, and a click on nothing clears the selection.
+- The panel has a search box (case-insensitive substring of name or ID, at most 50 results, the ones whose name equals the text first), the 2d/3d switch, the meaning, the edge mode, the task mode, a task timer, the identity of the selection (ID, kind, and directory or file and line), and the containment tree, which is clipped to the rows on the screen. Selecting through the tree or the search frames the camera on the selection (a package with the packages it imports and that import it, a declaration alone). Selecting in the view does not move the camera. Switching the view, the meaning, or pressing F2 frames the selection, or the whole layout without one.
+- In task mode the tree stops at packages and the search leaves out methods, so a task such as counting the methods of a type is answered from the view. The timer's Stop button prints `task-timer: view=<2d|3d-layer|3d-containment> seconds=<n.n>` on stdout, the only thing the viewer prints there besides `-stats`.
+- The panel covers the left 260 pixels, so the camera fits the area to its right. In the 3d preset the clip planes follow the camera's distance: the fitted overview of x/tools is about 1,700 units away, the planes are then at 35 and 4,300, and a depth step is about 0.005 units, where raylib's default planes (0.05 and 4,000) would give about 3.6.
+- `-stats` prints the snapshot's file name, module, node count, `imports` and `calls` edge counts, error and warning diagnostics, load time, the largest import layer, the peak resident memory (`VmHWM`), and for each meaning its layout time, the 16 hex digits of `layout_hash` as `hash`, and `small_cell_share` at 1280 x 800 with 2 pixels. Two runs differ only in the times and the memory.
+- `-measure:<n>` draws the fitted overview of each view with edge mode `all` and the labels on, with the panel, discards 60 frames, and times `n` frames by wall clock without vsync or a frame-rate target. `-report:<file>` gets the median, 95th percentile, and maximum frame time per view, the window size, and the snapshot, as JSON. The views are `2d`, `3d-layer`, `3d-containment`, and a fourth, `2d-tree-expanded`, with the largest package open in the tree.
+- The script `tasks` (x/tools only) selects each subject of the comparison tasks T1 to T3 of the plan, frames it with its highlighted neighbours, and writes `<task>-<slug>-<view>.png` for the views `2d`, `3d-layer`, and `3d-containment`. The slug is the ID without `go:` and the module path, with `/` and `#` replaced by `-`. The script `overview` writes `overview-<view>.png` for each view at the fitted overview, selects the package with the most children, and writes `largest-<view>.png`. The script `pick` clicks, hovers, types, and checks the result after each step; it exits 3 when a check fails.
+
+| Input | Effect |
+| --- | --- |
+| Click in the view | Select the box under the pointer (or nothing) |
+| Hover | Name, kind, and ID of the box |
+| Click on a row of the tree or the search | Select it and frame the camera on it |
+| Arrow of a tree row | Open or close it |
+| F2, 2d/3d in the panel, meaning in the panel | Change the view; the camera frames the selection or the whole layout |
+
 ### Dear ImGui
 
 - Dear ImGui and its Odin bindings are vendored copies in `third_party/`. [third_party/README.md](../third_party/README.md) says where they come from, which files are kept, and what was changed. The spike imports the bindings with the relative path `../../third_party/odin-imgui`.
@@ -120,8 +163,9 @@ Without `-frames` and `-script`, the program runs until you close the window wit
 - `imgui.odin` links `system:stdc++`, not `system:c++` as upstream does. The dev shell has no libc++, and the library is built with `g++` against libstdc++. This is the one change to a vendored file.
 - At start, the program creates the Dear ImGui context, switches off its `imgui.ini` and `imgui_log.txt` files, so that nothing is written to the working directory, calls `imgui.CHECKVERSION()`, and logs `imgui: 1.93.0 layout check passed`. A mismatch between the bindings and the library stops the program before that line.
 - The backend is [imgui_impl_raylib.odin](../spikes/phase1-viewer/imgui_impl_raylib.odin). It takes the frame's `Input_Frame`, so a script drives it like the mouse and keyboard, and it draws through the `rlgl` procedures declared in `rlgl.odin` and answers Dear ImGui's texture requests with raylib textures. At shutdown, the program logs `imgui: textures created=<n> updates=<n> destroyed=<n>`.
+- The backend ends with `rlSetTexture(rlGetTextureIdDefault())`, which gives rlgl's state back as raylib's own shapes expect it. The backend draws with the font atlas as the batch's texture, and `rlSetTexture(0)` does not undo that. Without the call, the first draw call of the next frame keeps the atlas, and a cube or a line that raylib draws without a texture of its own samples it at the texture coordinate that the last Dear ImGui vertex left behind. A snapshot's boxes then came out transparent whenever that coordinate was on a transparent texel (checked: with the call removed, setting the coordinate to the atlas's white pixel made them opaque, and raylib's shapes rectangle did not). The demo scene was affected too: since the panel was added, its ground grid (the first draw of the frame) was missing from the screenshots, and its boxes happened to sample opaque texels. This is the one fix of rlgl state that the backend needs (fragility criterion F6).
 - Each frame goes: input, Dear ImGui's new frame, the panel, `imgui.Render`, the camera, the 3D scene, the overlay, the Dear ImGui draw, the screenshot, `EndDrawing`. So the screenshots show the panel.
-- The panel is one Dear ImGui window at the left edge, 260 pixels wide and as high as the window. It has a text input that filters the tree by name, a 2d/3d switch, the frame time, and a tree of the demo scene: a root, one node per row `r1` to `r6`, and one leaf per box. A filter shows the leaves whose name contains it, case-insensitively, and the rows that hold one, and opens those rows. Clicking a leaf selects its box, which the scene draws brighter with a white outline.
+- The panel is one Dear ImGui window at the left edge, 260 pixels wide and as high as the window. With the demo scene it has a text input that filters the tree by name, a 2d/3d switch, the frame time, and a tree of the demo scene (with a snapshot it is the panel of the previous section): a root, one node per row `r1` to `r6`, and one leaf per box. A filter shows the leaves whose name contains it, case-insensitively, and the rows that hold one, and opens those rows. Clicking a leaf selects its box, which the scene draws brighter with a white outline.
 - While Dear ImGui wants the mouse (the pointer is over the panel, or a click started there), the camera ignores the mouse. While it wants the keyboard (the text input is active), the camera ignores keys. Escape never closes the program. In the text input, Escape returns the text to its value when the input became active and ends the editing, and Enter ends the editing and keeps the text.
 - The `ui` script feeds `Input_Frame`s into the backend and waits a few frames after each injection before it asserts what Dear ImGui and the camera did. In order: click the `r2` node (it is open); click the input and type `r2cx` (no name contains it, so the tree has no row); press Backspace (the text is `r2c` and the tree shows only the six boxes of row 2); press Escape (the program still runs, the input is inactive, and the text is empty again); click the input, type `r2c`, and press Enter (the input is inactive and the text stays); click the leaf `r2c3` (it is selected); turn the wheel over the panel (the camera does not change) and over the scene (it zooms); drag in the scene (the orbit changes); resize the window to 1024 x 640 (the panel lies inside it). It writes `00-start.png` to `09-resized.png`, one after each visible change, and exits 3 with `script: <step> failed: <reason>` when an assertion fails. It cannot test the path from the real keyboard and mouse into raylib, because no input-injection tool exists on this machine.
 - The `-frames` runs put the pointer outside the window, so nothing is hovered.

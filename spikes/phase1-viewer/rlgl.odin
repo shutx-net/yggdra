@@ -36,4 +36,7 @@ foreign raylib_system {
 	EnableBackfaceCulling :: proc() ---
 	DisableBackfaceCulling :: proc() ---
 	DisableDepthTest :: proc() ---
+	// The near and far distances of the clip planes that BeginMode3D uses from then on.
+	SetClipPlanes :: proc(near, far: f64) ---
+	GetTextureIdDefault :: proc() -> u32 ---
 }
