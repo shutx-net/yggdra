@@ -35,6 +35,7 @@ Package-specific instructions belong in separate documents, **not** in this file
 - [Development environment](docs/development.md): the Nix dev shell, how tool versions are pinned, and the checks to run after changing the flake.
 - [Graph contract](docs/contract.md): how an analyzer is run, and the record stream analyzers write and the core reads. Read it before changing either side.
 - [Go analyzer](docs/go-analyzer.md): how the Go analyzer loads a module and what it records. Read it before changing the analyzer or its fixtures.
+- [Third-party code](third_party/README.md): where the vendored code comes from, its licenses, and its local changes. Read it before changing anything under `third_party/`.
 - [Design and plan](docs/initial-plan.md): goals, MVP scope, architecture, implementation sequence, and open questions.
 
 <!-- Add links to existing documentation here, e.g. - [Graph model](docs/graph.md). Do not add broken links. -->
