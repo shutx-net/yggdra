@@ -69,13 +69,13 @@ The fixtures are in `fixtures/`:
 | `fixtures/snapshots/valid` | Streams that every reader must accept. `noncanonical.jsonl` is valid but breaks the canonical form on purpose |
 | `fixtures/snapshots/invalid` | Streams that every reader must reject, each breaking one rule. `manifest.json` gives the expected `rule` and 1-based `line` of each, and the `limits` of the `limit-exceeded` samples |
 
-- Nothing in the repository reads `valid` and `invalid` yet. The core's validator will ([initial-plan.md, §11](initial-plan.md#11-toolchain-and-testing)).
+- Nothing in the repository validates `valid` and `invalid` yet. The tests of the viewer spike's reader (`spikes/phase1-viewer/model`) read them, but that reader is throwaway and accepts 16 of the 60 invalid samples. The core's validator will ([initial-plan.md, §11](initial-plan.md#11-toolchain-and-testing)).
 - The samples are byte-exact: `invalid-utf8.jsonl` holds an invalid UTF-8 byte, and `truncated-no-final-line-feed.jsonl` lacks its final line feed. Do not let an editor or a git attribute (`eol`, `text=auto`) normalize files under `fixtures/`.
 - Do not run `gofmt -w` on `fixtures/go`. `basic/wide.go` is unformatted on purpose, and `broken/parseerr/parseerr.go` does not parse. Every other Go file there is formatted.
 
 ## Viewer Spike
 
-The viewer spike is the Phase 1 spike of [initial-plan.md §9](initial-plan.md#9-implementation-sequence): a raylib window with a Dear ImGui panel that tests whether raylib and Dear ImGui work together on Wayland and X11 here. It is throwaway code, the Odin package `spikes/phase1-viewer`. It is not part of `core/`, and nothing imports it. Run these commands from the repository root, inside the dev shell:
+The viewer spike is the Phase 1 spike of [initial-plan.md §9](initial-plan.md#9-implementation-sequence), the Odin package `spikes/phase1-viewer`: a raylib window with a Dear ImGui panel and a viewer of real snapshots in 2d and 3d. Phase 1 is done (raylib stays, and the third axis stays as the import layer), and the spike stays in the repository as the record of its evidence: it is throwaway code, not part of `core/`, and nothing imports it. Design Phase 2 builds `core/` fresh and uses the spike only as a reference. Run these commands from the repository root, inside the dev shell:
 
 ```bash
 sh third_party/build-imgui.sh                                  # builds the Dear ImGui library, once per checkout (see below)
@@ -91,6 +91,8 @@ spikes/phase1-viewer/viewer -snapshot:<file>.jsonl -view:3d -z:layer -select:<no
 spikes/phase1-viewer/viewer -stats -snapshot:<file>.jsonl      # prints statistics as JSON on stdout, opens no window
 spikes/phase1-viewer/viewer -measure:300 -report:<file>.json -snapshot:<file>.jsonl  # frame times of the overview in each view
 ```
+
+`<file>.jsonl` is a snapshot ([contract.md](contract.md)). The golden snapshots in `fixtures/snapshots/golden` are in the repository, so `-snapshot:fixtures/snapshots/golden/basic.jsonl` runs on any checkout. The two real snapshots of [initial-plan.md §9](initial-plan.md#9-implementation-sequence) are generated locally and not committed.
 
 Without `-frames` and `-script`, the program runs until you close the window with its close button. Escape never closes it. The interactive run asks for vsync and targets 60 frames per second.
 

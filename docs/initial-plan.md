@@ -1,6 +1,6 @@
 # yggdra — Concept and Technical Design
 
-> **Status:** Phase 0 is done: the Go analyzer and its fixtures exist; the core and the viewer do not. Decisions below are settled for the MVP unless listed as open in §12.  
+> **Status:** Phases 0 and 1 are done. The Go analyzer and its fixtures exist, and so do the Phase 1 spike (`spikes/phase1-viewer/`, throwaway), the vendored Dear ImGui and its Odin bindings (`third_party/`), and the license (`LICENSE`). The core and the viewer of this design do not exist yet. Phase 1 decided that raylib stays and that the third axis stays, with the import layer as its one meaning (§9). Decisions below are settled for the MVP unless listed as open in §12.  
 > **Rules:** This document gives the design and its reasons. The rules an implementation must follow are in [contract.md](contract.md) and [go-analyzer.md](go-analyzer.md), and they win where this document differs.  
 > **Name:** `yggdra` (project and CLI)  
 > **Initial target:** Structural analysis and interactive exploration of Go projects, on Linux  
@@ -35,7 +35,7 @@ Auditing a change means comparing the snapshots of two commits. Comparison itsel
 2. Extract packages, import dependencies, and declarations of types, functions, and methods.
 3. Extract calls that the type checker resolves, and record calls it cannot resolve without guessing their targets.
 4. Emit the result as a deterministic snapshot in the common graph format.
-5. Render the graph in a native Odin viewer with camera controls.
+5. Render the graph in a native Odin viewer with camera controls, as a 2D top-down view and as a 3D view whose height is the import layer (§8).
 6. Support node selection, search, dependency highlighting, and source-location inspection.
 7. Save snapshots and reopen them later.
 
@@ -290,19 +290,30 @@ External packages have no directory. They form a single group until the contract
 - Force-directed layout is excluded. It gives a different picture on every run, which destroys the reader's mental map and contradicts deterministic output.
 - Positions and styling are never written to a snapshot.
 
-### 3D Is a Hypothesis
+### The Third Axis Is the Import Layer
 
-3D node-link views suffer from occlusion and perspective distortion, and may be harder to read than 2D. The layout produces 3D coordinates, and a flat layout is the case where one axis is unused, so both run through the same code. Phase 1 compares a top-down 2D view with a 3D view on the same real data. If the third axis is kept, it carries exactly one meaning, chosen in that comparison. The goal is accurate, understandable exploration, not 3D for its own sake.
+The third axis stays, and its one meaning is the import layer. The project owner decided this on 2026-12-01, after Phase 1 compared a top-down 2D view with a 3D view on the same real data (§9). Containment depth is therefore not a meaning of the third axis. The owner's reasons are recorded in §9.
+
+- **The import layer** is computed as the Phase 1 spike does: an external package, or a package that imports nothing, is layer 0; every other package is one more than the highest layer among the packages it imports; an import that would close a cycle is ignored. A package's height is its layer.
+- **The 2D view** is the containment layout seen from the top, with the third axis unused. The layout produces 3D coordinates, and a flat layout is the case where one axis is unused, so both views run through the same code.
+- **A known problem**, recorded with the decision for later phases: tall towers hide low packages behind them. In the screenshots of task T2, `internal/event/core` cannot be seen in 3D.
+
+The goal is accurate, understandable exploration, not 3D for its own sake.
 
 ### Rendering and UI Libraries
 
-Facts checked in November 2026 against Odin `dev-2026-11`:
+raylib stays. Phase 1 met every fragility criterion for raylib with Dear ImGui in Odin on NixOS/KDE, under Wayland and X11 (§9). The fallback of keeping Dear ImGui and replacing raylib with SDL3 or GLFW plus OpenGL is not taken. Design Phase 2 builds the viewer on raylib 6.2 (nixpkgs, GLFW 3.4) with Dear ImGui v1.93.0-docking through the vendored odin-imgui bindings and an Odin rlgl backend.
+
+Facts checked in November 2026 against Odin `dev-2026-11`, and established by Phase 1:
 
 - `vendor:raylib` binds raylib 6.2 and includes `rlgl` and `raygui`. The upstream distribution bundles prebuilt raylib libraries, but nixpkgs' Odin deletes them and links the system raylib instead. The dev shell therefore links nixpkgs' raylib 6.2, built on nixpkgs' GLFW 3.4 ([development.md](development.md)).
-- Dear ImGui is not in `vendor`. The third-party `odin-imgui` bindings cover GLFW, SDL2, SDL3, OpenGL 3, and other backends, but **not raylib**, and building them needs clang and Python. How the bindings are kept in the repository is open (§12, question 15).
+- `vendor:raylib/rlgl` does not link under nixpkgs' Odin, so the `rlgl` procedures are declared in a `foreign` block against the system raylib, as the spike does in `spikes/phase1-viewer/rlgl.odin`. Nothing imports `vendor:raylib/rlgl`.
+- GLFW follows `XDG_SESSION_TYPE`. In a Wayland session, `XDG_SESSION_TYPE=x11` runs a program on X11 through XWayland.
+- Dear ImGui is not in `vendor`. The Dear ImGui bindings are the generated sources of `odin-imgui`, vendored with Dear ImGui under `third_party/` and built with the dev shell's `g++`, so neither Python nor clang is needed. `imgui.odin` links libstdc++ instead of libc++, the one change to vendored code ([third_party/README.md](../third_party/README.md)).
+- The `odin-imgui` bindings cover GLFW, SDL2, SDL3, OpenGL 3, and other backends, but **not raylib**. The backend for raylib is written in Odin, on `rlgl` and raylib's input procedures (`spikes/phase1-viewer/imgui_impl_raylib.odin`). Design Phase 2 uses it only as a reference.
 - `vendor:microui` and `raygui` exist, but do not cover the trees, tables, and text input this UI needs.
 
-So raylib with ImGui requires a custom or community `rlgl` backend, and that integration is the first thing Phase 1 validates. If it proves fragile, the fallback is to keep ImGui and replace raylib with SDL3 or GLFW plus OpenGL, where ImGui backends already exist. The viewer's 3D needs are small: instanced shapes, lines, and text.
+The viewer's 3D needs are small: boxes, lines, and text. The spike draws them with raylib's immediate-mode calls and, with the whole x/tools snapshot drawn, meets the frame-time criterion without instancing (§9).
 
 ## 9. Implementation Sequence
 
@@ -368,7 +379,7 @@ Real data comes first because layout decisions made on a hand-written toy graph 
     HiDPI is not judged, because the only display is one 1920 x 1200 panel at scale 1.
   - **Platforms.** Wayland is the KDE session as it is. X11 is XWayland, selected with `XDG_SESSION_TYPE=x11` while `DISPLAY` is set. raylib's log then names `PLATFORM: DESKTOP (GLFW - X11)`, and without it `PLATFORM: DESKTOP (GLFW - Wayland)` (verified). Unsetting `WAYLAND_DISPLAY` does not switch to X11, because `libwayland` then connects to `wayland-0`, and raylib still logs Wayland (verified). A real Plasma X11 session (`startplasma-x11` is installed) is optional and is checked only if the project owner wants it.
   - **Comparison.** The tasks run on `golang.org/x/tools` v0.52.0 and `modernc.org/sqlite` v1.61.1, the snapshots of Phase 0. The 2D view is the containment layout seen from the top, with the third axis unused. The 3D view offers two meanings for the third axis:
-    - **Import layer.** A package's height is the length of its longest import chain, from 0 to 9 in x/tools.
+    - **Import layer.** A package's height is the length of its longest import chain, as the spike computes it: an external package, or a package that imports nothing, is layer 0; every other package is one more than the highest layer among the packages it imports; an import that would close a cycle is ignored. In x/tools it runs from 0 to 10 (9 when the imports of external packages are not counted).
     - **Containment depth.** Each containment level is a terrace above its parent.
 
     Each timed task is done once in 2D and once in 3D with import layer. The two views get different but equivalent targets, so that the second attempt is not answered from memory, and which view goes first alternates between tasks. Per task, an in-app timer gives the seconds, and the correctness and a note are recorded. The panel never lists importers or imports. During the timed tasks it runs in task mode, where its tree stops at packages, so the answers, including the method counts, come from the view. Package names are relative to the module path, and the answers were found on the snapshots when the tasks were set.
@@ -400,15 +411,55 @@ Real data comes first because layout decisions made on a hand-written toy graph 
     | raylib is fragile | The spike stays as the record of the failure. Its `model` package and screenshot harness are what a fallback spike reuses. |
     | The third axis is dropped | The 3D code stays only in the spike. |
 
-- raylib + Dear ImGui in Odin on NixOS/KDE, under Wayland and X11: a window, a 3D scene, and one panel with a tree and a text input.
-- Load a real snapshot, apply the containment layout, and compare 2D with 3D.
+- raylib + Dear ImGui in Odin on NixOS/KDE, under Wayland and X11: a window, a 3D scene, and one panel with a tree and a text input. Done.
+- Load a real snapshot, apply the containment layout, and compare 2D with 3D. Done.
 
-**Completion criterion:** Two decisions are recorded in this document: whether raylib stays, and whether the third axis stays and what it means.
+**Results.** The work ran from 2026-11-30 to the decisions on 2026-12-01, well within the time box of 5 working days, with no return to the planner.
+
+*Fragility criteria.* All six are met.
+
+| ID | Result | Evidence |
+| --- | --- | --- |
+| F1 | Met | From a copy of the working tree without ignored files (a copy, not a fresh git clone), the documented commands build the spike. The link fails, as documented, until `third_party/build-imgui.sh` has built the library, and then the build exits 0. The binary runs on both platforms with `LD_LIBRARY_PATH` removed. The only change to vendored code is the one recorded in `third_party/README.md` (`system:c++` to `system:stdc++`). |
+| F2 | Met | On both platforms the log names the expected GLFW platform and the radeonsi renderer (AMD Radeon 680M, Mesa 26.3.1). The scripted runs (`smoke`, `ui`, `tasks`, `overview`, `pick`) and 10 of 10 short runs per platform, first with raylib alone and again with Dear ImGui, exit 0 with non-blank screenshots. The only WARNING lines are GLFW error 65548 on Wayland. The screenshots of the two platforms are byte-identical. |
+| F3 | Met | Dear ImGui text is legible, clipping is correct, the panel and the scene compose before and after a resize, and `imgui.CHECKVERSION` passes (`imgui: 1.93.0 layout check passed`). When the real snapshots were drawn, a texture state that the backend had left bound was found and fixed (boxes were drawn transparent, and the ground grid was missing). After the fix every screenshot is right. |
+| F4 | Met, on the project owner's report | The project owner ran the checks on Wayland and on X11 and reported no problem on either. |
+| F5 | Met | The largest median frame time is 12.4 ms, against the limit of 16.7 ms (see Measurements). |
+| F6 | Met | The backend uses raylib's public API and the `rlgl` procedures that libraylib exports (`rlSetClipPlanes` and `rlGetTextureIdDefault` were added when the real snapshots were drawn), never a GLFW handle or a raylib internal. Workarounds: 0 for GLFW and, counted conservatively, 1 for raylib: the backend's texture reset at the end of `impl_render`, needed because `rlSetTexture(0)` does not restore raylib's default texture. The limit is 2. |
+
+*Tasks.* The project owner did the tasks on Wayland and on X11 and reported no problem with the answers and no notes. The timer logs hold one timed task per platform, both in 3D with import layer: 53.4 s on Wayland and 43.1 s on X11. Which task was timed is not recorded. No task was timed in 2D, so there is no 2D-versus-3D time comparison, and the judgment rests on the screenshots and the owner's report, as the judgment method allows. The screenshots are 30 task pictures per platform, one per subject and view.
+
+| Task | What the screenshots show |
+| --- | --- |
+| T1 fan-in | 2D is clearest for `go/ssa`. 3D with import layer is clearest for `go/analysis/singlechecker`, whose 13 importers float apart above it. |
+| T2 path | Neither view shows a 4-hop path in one picture, because only the selection's direct imports and importers are highlighted, so the path is found by stepping through selections. In 3D the towers hide `internal/event/core`. |
+| T3 locate | 2D is clearest: the method cells are labelled grids whose counts (9, 24, 3, 17) can be read exactly. In 3D with import layer some method names are missing. In 3D with containment depth, `go/loader`'s `Program` cannot be read. |
+| T4 overview | Untimed. In 2D the x/tools overview is readable at package level, and `go/ssa` down to the type level. 3D with import layer separates the packages by layer. 3D with containment depth is dense, with front towers hiding the back rows. sqlite's `lib` is a flat slab, so 3D adds nothing there. More in the paragraph on the containment layout below. |
+
+*Measurements.* Median frame time in milliseconds with the whole snapshot drawn, at 1280 x 800, without vsync, with 4x MSAA, and with the panel and labels on:
+
+| Snapshot, platform | 2D | 3D, import layer | 3D, containment depth |
+| --- | --- | --- | --- |
+| x/tools, Wayland | 11.9 | 11.9 | 12.0 |
+| x/tools, X11 | 12.4 | 12.0 | 12.1 |
+| sqlite, both platforms | 9.7 to 9.8 | 9.7 to 9.8 | 9.7 to 9.8 |
+
+The 95th percentile stays below 13 ms and the maximum at or below 15.6 ms. A `-o:speed` build gives the same times, so the cost is raylib's immediate-mode submission and the driver. Loading and layout, from the spike's `-stats`: x/tools (5,361 nodes and 2,213 `imports` edges) loads in about 78 ms, each layout meaning takes about 2.5 ms, and the peak memory is about 11.6 MiB. sqlite (4,653 nodes and 112 `imports` edges) loads in about 51 ms, and its peak memory is about 10.5 MiB. The layout hashes are identical across runs.
+
+*Containment layout* (§12, question 3). At the overview of x/tools (1280 x 800), 99.8 percent of the leaf boxes are at least 2 px wide (`small_cell_share`, the share of leaf boxes whose smaller side is under a given size, is 0.0017 at 2 px, 0.017 at 4 px, and 0.79 at 8 px). Boxes are therefore visible but most names are not: only the larger packages are labelled, and the declarations become readable after zooming in. sqlite's `lib` holds 3,857 of its 4,653 nodes and is one unlabelled grid of about 8 px cells at the overview, readable only when zoomed well inside. There 3D adds nothing, because `lib` is a flat slab (sqlite's highest import layer is 3). Edges in the module mode form a hairball at the overview in both views, while the highlighted edges of a selection stay clear because the rest is dimmed. The 2D containment layout is readable at package level on both real projects. Larger projects and level of detail remain for Phase 4.
+
+**Decisions.** The project owner made both decisions on 2026-12-01.
+
+- **raylib stays.** The project owner chose between "raylib stays" and "replace raylib". Design Phase 2 builds the viewer on raylib 6.2 (nixpkgs, GLFW 3.4) with Dear ImGui v1.93.0-docking through the vendored odin-imgui bindings and an Odin rlgl backend. The owner's reason, as stated in the option they chose: every fragility criterion F1 to F6 is met, and their hands-on run on Wayland and on X11 showed no problem. The fallback of §8 (SDL3 or GLFW plus OpenGL) is not taken.
+- **The third axis stays, and its one meaning is the import layer.** The project owner chose among "stays as import layer", "stays as containment depth", "stays with the meaning decided later (switchable)", and "dropped, 2D only". Containment depth is therefore not a meaning of the third axis. The owner's reasons: after the hands-on run they found 3D easier to understand than 2D overall (their words, translated: "3D, after all"); the import layer is the 3D view that the timed runs used, and its height shows the layering of the imports; and in the screenshots containment depth was the most occluded view. A known problem, recorded with the decision for later phases: tall towers hide low packages behind them (in T2's screenshots, `internal/event/core` cannot be seen in 3D). The import layer as the spike computes it (`import_layers` in `spikes/phase1-viewer/model/graph.odin`): an external package, or a package that imports nothing, is layer 0; every other package is one more than the highest layer among the packages it imports; an import that would close a cycle is ignored.
+- **The spike code.** The outcome is "raylib stays", with the third axis kept: in the outcome table under Spike code above, the row "raylib stays" applies, and the row "The third axis is dropped" does not. Everything stays in the repository as merged: `spikes/phase1-viewer/` (with `model/`), `third_party/`, and `LICENSE`. Nothing is removed. The spike is the record of the evidence and is throwaway. Design Phase 2 builds `core/` fresh and uses the spike only as a reference, the Dear ImGui backend and the 3D drawing included. The reader is rewritten to the validation rules of [contract.md](contract.md), not promoted.
+
+**Completion criterion:** Two decisions are recorded in this document: whether raylib stays, and whether the third axis stays and what it means. Met: see Decisions above.
 
 ### Phase 2 — Core and Viewer on the Package Graph
 
 - Headless packages: snapshot reader and validator, graph indexes and queries, layout. Tested without a display.
-- Viewer: camera, picking, selection, search, highlighting, detail panel with sites.
+- Viewer: camera, picking, selection, search, highlighting, detail panel with sites, in the 2D top-down view and in the 3D view with the import layer (§8).
 - Analyzer process management: start, concurrent pipe reading, timeout, exit code.
 - `open`, `scan`, and `view`.
 
@@ -437,11 +488,11 @@ Real data comes first because layout decisions made on a hand-written toy graph 
 
 ## 10. Proposed Repository Layout
 
-`docs/`, the Nix flake, `plugins/go-analyzer/`, and `fixtures/` exist so far.
+`docs/`, the Nix flake, `plugins/go-analyzer/`, `fixtures/`, `spikes/`, `third_party/`, and `LICENSE` exist so far. `core/` does not exist yet: Phase 2 builds it fresh, and uses the spike under `spikes/` only as a reference (§9).
 
 ```text
 yggdra/
-├── core/                     # Odin
+├── core/                     # Odin                                  (Phase 2)
 │   ├── graph/                # Model, validation, indexes, queries   (headless)
 │   ├── snapshot/             # JSON Lines read/write                 (headless)
 │   ├── plugin/               # Analyzer process management           (headless)
@@ -451,8 +502,13 @@ yggdra/
 ├── plugins/
 │   └── go-analyzer/          # Go analyzer
 ├── fixtures/                 # Sample Go module, golden and invalid snapshots
+├── spikes/
+│   └── phase1-viewer/        # Phase 1 spike (throwaway): raylib + Dear ImGui viewer
+│       └── model/            # Its headless snapshot reader and layout, with tests
+├── third_party/              # Vendored Dear ImGui and odin-imgui, with their licenses
 ├── docs/
 ├── flake.nix                 # Pinned development environment
+├── LICENSE                   # MIT
 └── README.md
 ```
 
@@ -460,7 +516,7 @@ Tests live next to the code they test.
 
 ## 11. Toolchain and Testing
 
-- **Pin everything.** The Nix flake pins the toolchain: Go's minor version in `flake.nix`, and Odin, raylib, and the other tools through the nixpkgs revision in `flake.lock` ([development.md](development.md)). Odin releases are monthly and may break source compatibility, so a lock update is a deliberate change. `go.mod` states the same Go version. Odin has no package manager, so third-party Odin libraries are vendored copies at a recorded commit.
+- **Pin everything.** The Nix flake pins the toolchain: Go's minor version in `flake.nix`, and Odin, raylib, and the other tools through the nixpkgs revision in `flake.lock` ([development.md](development.md)). Odin releases are monthly and may break source compatibility, so a lock update is a deliberate change. `go.mod` states the same Go version. Odin has no package manager, so third-party Odin libraries are vendored copies at a recorded commit. They live in `third_party/`, and [third_party/README.md](../third_party/README.md) records each source, commit, archive checksum, license, and local change.
 - **The fixtures are the conformance suite.** The Go analyzer must reproduce the golden snapshots byte for byte. The Odin validator must accept every valid sample and reject every invalid one. Both sides are tested against the same files, which is what keeps producer and consumer from drifting.
 - **Invalid samples state why they are invalid.** Each one breaks exactly one rule, and states the line and the name of that rule ([contract.md](contract.md#validation)). A sample that is rejected on another line or for another rule fails the test.
 - **Golden snapshots do not depend on the machine.** The golden tests fix the target platform with flags, and the fixture modules need nothing outside the repository and the Go distribution. A change of the pinned Go version changes `go_version` in every golden snapshot, so they are regenerated in the same change ([go-analyzer.md](go-analyzer.md#tests)).
@@ -471,9 +527,9 @@ Tests live next to the code they test.
 
 | # | Question | Resolved in |
 | --- | --- | --- |
-| 1 | Does raylib + Dear ImGui work reliably in Odin on NixOS, under Wayland and X11, with nixpkgs' raylib and GLFW? | Phase 1 |
-| 2 | Does 3D help or hurt compared with 2D, and what should the third axis mean? | Phase 1 |
-| 3 | Does the containment layout stay readable as node counts grow? | Phases 1 and 4 |
+| 1 | Does raylib + Dear ImGui work reliably in Odin on NixOS, under Wayland and X11, with nixpkgs' raylib and GLFW? | Resolved in Phase 1: every fragility criterion is met, and raylib stays (§9) |
+| 2 | Does 3D help or hurt compared with 2D, and what should the third axis mean? | Resolved in Phase 1: the third axis stays, and its one meaning is the import layer (§9) |
+| 3 | Does the containment layout stay readable as node counts grow? | Phase 1 showed that the 2D layout is readable at package level on both real projects (§9). Phase 4 keeps larger projects and level of detail |
 | 4 | Does `scan` need its own executable without raylib, for machines with no graphics libraries? | When CI use becomes real |
 | 5 | Does the ID scheme hold on real code (vendoring, generics, embedding, several `init` functions)? | Phases 0 and 3 |
 | 6 | How should test files, several build configurations, and multi-module workspaces enter the model? | After the MVP |
@@ -485,11 +541,11 @@ Tests live next to the code they test.
 | 12 | What is the analyzer's default timeout, and how are the `go` processes that it started stopped when the core kills it? | Phase 2 |
 | 13 | Does `open` keep a snapshot, and what is the exit status of `scan` when the snapshot has error diagnostics? | Phase 2 |
 | 14 | What should happen when the `go` command is newer than the Go release the analyzer was built with? In the dev shell both come from the same pin. | Before the analyzer runs outside the dev shell |
-| 15 | How are the Dear ImGui bindings kept in the repository? Building them needs clang and Python, and generated build artifacts are not committed. | Phase 1 |
+| 15 | How are the Dear ImGui bindings kept in the repository? Upstream's build script needs clang and Python, and generated build artifacts are not committed. | Resolved in Phase 1: vendored copies of Dear ImGui and of the generated bindings of `odin-imgui` in `third_party/`, compiled with the dev shell's `g++`, so neither clang nor Python is needed ([third_party/README.md](../third_party/README.md)) |
 | 16 | Which license does the project use? | Resolved in Phase 1: MIT, in [LICENSE](../LICENSE) |
 | 17 | Should a directory whose Go files are all excluded by the configuration leave a warning? The `go` command does not report it ([go-analyzer.md](go-analyzer.md#packages)). | Phase 4 |
 
-**Reconsideration trigger:** If Phase 1 shows that UI work, rendering, or NixOS compatibility is significantly harder than expected, replace the rendering layer first (§8). The analyzer and the contract are unaffected.
+**Reconsideration trigger:** Phase 1 did not trigger it: raylib stays (§9). If a later phase shows that UI work, rendering, or NixOS compatibility is significantly harder than expected, replace the rendering layer first (§8). The analyzer and the contract are unaffected.
 
 ## 13. MVP Definition of Done
 
@@ -519,4 +575,4 @@ Tests live next to the code they test.
 
 ---
 
-**Next concrete step:** Phase 1 — build the raylib spike harness and the headless containment layout, then add Dear ImGui (§9).
+**Next concrete step:** Phase 2 — start with the headless snapshot reader and validator under `core/`, tested against the valid and invalid samples in `fixtures/snapshots` (§9).

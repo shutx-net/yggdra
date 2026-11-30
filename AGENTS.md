@@ -32,7 +32,7 @@ These instructions apply to the entire repository. Keep this file short and repo
 
 Package-specific instructions belong in separate documents, **not** in this file. Add Markdown links here as those documents are created, and read the relevant documents before editing their components.
 
-- [Development environment](docs/development.md): the Nix dev shell, how tool versions are pinned, and the checks to run after changing the flake.
+- [Development environment](docs/development.md): the Nix dev shell, how tool versions are pinned, the commands that build, test, and format the Go analyzer and the viewer spike, and the checks to run after changing the flake.
 - [Graph contract](docs/contract.md): how an analyzer is run, and the record stream analyzers write and the core reads. Read it before changing either side.
 - [Go analyzer](docs/go-analyzer.md): how the Go analyzer loads a module and what it records. Read it before changing the analyzer or its fixtures.
 - [Third-party code](third_party/README.md): where the vendored code comes from, its licenses, and its local changes. Read it before changing anything under `third_party/`.
