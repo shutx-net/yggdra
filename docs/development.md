@@ -73,11 +73,49 @@ The fixtures are in `fixtures/`:
 - The samples are byte-exact: `invalid-utf8.jsonl` holds an invalid UTF-8 byte, and `truncated-no-final-line-feed.jsonl` lacks its final line feed. Do not let an editor or a git attribute (`eol`, `text=auto`) normalize files under `fixtures/`.
 - Do not run `gofmt -w` on `fixtures/go`. `basic/wide.go` is unformatted on purpose, and `broken/parseerr/parseerr.go` does not parse. Every other Go file there is formatted.
 
+## Viewer Spike
+
+The viewer spike is the Phase 1 spike of [initial-plan.md §9](initial-plan.md#9-implementation-sequence): a raylib window that tests whether raylib, and later Dear ImGui, work on Wayland and X11 here. It is throwaway code, the Odin package `spikes/phase1-viewer`. It is not part of `core/`, and nothing imports it. Run these commands from the repository root, inside the dev shell:
+
+```bash
+odin build spikes/phase1-viewer -out:spikes/phase1-viewer/viewer -vet -strict-style  # writes the binary, which .gitignore ignores
+spikes/phase1-viewer/viewer                                    # interactive, on Wayland in a Wayland session
+env XDG_SESSION_TYPE=x11 spikes/phase1-viewer/viewer           # interactive, on X11 (XWayland)
+spikes/phase1-viewer/viewer -script:smoke -out-dir:<dir>       # runs a script that writes screenshots to <dir>
+spikes/phase1-viewer/viewer -frames:30 -screenshot:<file>.png  # draws 30 frames and writes the last one
+```
+
+Without `-frames` and `-script`, the program runs until you close the window with its close button. Escape does nothing. The interactive run asks for vsync and targets 60 frames per second.
+
+| Flag | Meaning |
+| --- | --- |
+| `-frames:<n>` | Render `n` frames and exit 0. |
+| `-screenshot:<path>` | Only with `-frames`: write the last frame to this PNG file. A relative path is relative to the working directory. |
+| `-script:<name>` | Run a built-in script and exit 0. It needs `-out-dir` and cannot be combined with `-frames`. The only script is `smoke`. |
+| `-out-dir:<dir>` | Only with `-script`: the directory for the script's screenshots, created if missing. |
+| `-width:<px>`, `-height:<px>` | Size of the window. The defaults are 1280 and 800. |
+| `-max-seconds:<s>` | Stop a run that takes longer than this, with status 4. The default is 60 for `-frames` and `-script`, and there is no limit otherwise. |
+
+- A command line that the program rejects exits with status 2 and prints the usage on stderr, before a window opens. `-h` prints the usage on stdout and exits 0. The other statuses are 1 (the window, the output directory, or a screenshot failed, or the window was closed before a run ended), 3 (a step of a script failed), and 4 (the watchdog). Every run that opened a window ends with `viewer: frames=<n> mean_frame_ms=<x>` on stderr.
+- `-frames` and `-script` runs ignore the real keyboard and mouse, use a fixed frame time of 1/60 s, and do not ask for vsync. Each run opens a window on the desktop for about a second. Wrap every such run in `timeout`, because a compositor may stop frame callbacks for a window it does not show, and the program's own watchdog cannot fire while a buffer swap blocks.
+- The `smoke` script drives the camera through synthetic input frames, the same path as the mouse. It writes `00-start.png` (3d preset), `01-orbit.png` (after an orbit drag), `02-topdown.png` (2d preset), `03-resized.png` (after the window is resized to 1024 x 640), and `04-zoomed.png` (after wheel steps). If the window does not report the new size within 120 frames, it prints the size it got and exits 3.
+- A screenshot is taken after the frame is completely drawn: the program flushes rlgl's render batch with `rlDrawRenderBatchActive`, then calls `TakeScreenshot` with an absolute path, before `EndDrawing`. Under Wayland the back buffer is undefined after the swap. If the file is missing or empty afterwards, the program exits 1. raylib's own F12 key is still active and writes `screenshotNNN.png` into the working directory. The spike's own captures do not use it.
+- The scene is a ground grid and 36 boxes named `r1c1` to `r6c6`, drawn in the same way in both presets. The ground plane is raylib's X-Z plane and height is raylib's Y. Seen from above, +X is to the right and -Z is up on the screen.
+
+| Input | 3d preset | 2d preset |
+| --- | --- | --- |
+| Left drag | Orbit around the target, with the pitch clamped | Pan |
+| Right or middle drag | Pan in the ground plane | Pan |
+| Wheel | Zoom | Zoom |
+| F2 | Switch to 2d | Switch to 3d |
+
 ## raylib Under Nix
 
 - The upstream Odin distribution bundles prebuilt raylib libraries. nixpkgs' Odin deletes them and links `vendor:raylib` against the system raylib instead. The shell provides nixpkgs' raylib, and the shell's linker wrapper records its store path in the runpath of programs built there, so they run without `LD_LIBRARY_PATH`.
 - nixpkgs' raylib uses nixpkgs' GLFW, which loads the X11, Wayland, and libGL libraries by store path. The GL drivers come from the system. On NixOS they are in `/run/opengl-driver` when `hardware.graphics.enable` is set. On other distributions they are not found without extra setup.
 - nixpkgs' Odin also points `raygui` at a system library, which the shell does not provide. Programs that call no raygui procedures link without it.
+- `vendor:raylib/rlgl` does not link under nixpkgs' Odin. The patch above leaves `rlgl/rlgl.odin` alone, and it still names `../linux/libraylib.a`, which nixpkgs deletes, so a program that imports it fails with `cannot find -l:.../vendor/raylib/rlgl//../linux/libraylib.a`. `libraylib.so` exports the `rl*` procedures, so [rlgl.odin](../spikes/phase1-viewer/rlgl.odin) in the spike declares each one it uses in a `foreign` block against `system:raylib`, with `link_prefix = "rl"`, and nothing imports `vendor:raylib/rlgl`.
+- GLFW chooses between Wayland and X11 when raylib opens its window. GLFW 3.4 follows `XDG_SESSION_TYPE` when the matching `WAYLAND_DISPLAY` or `DISPLAY` is set, and otherwise tries Wayland first. In a Wayland session, `env XDG_SESSION_TYPE=x11` runs a program on X11 through XWayland. Unsetting `WAYLAND_DISPLAY` alone does not, because `libwayland` then connects to `wayland-0` anyway. raylib's INFO line `PLATFORM: DESKTOP (GLFW - <platform>)` names the result. On Wayland, raylib also logs `WARNING: GLFW: Error: 65548` three times at startup, because a Wayland client can neither read nor set its window position.
 - Programs built in the shell refer to store paths. They are for local development, not for distribution.
 
 ## Running Without a Display
