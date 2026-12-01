@@ -12,7 +12,7 @@ Any change to this document changes the code and its tests in the same change.
 | `core/graph` | Indexes, directory groups, import layers, neighbourhoods, and search over a snapshot | `snapshot` |
 | `core/layout` | Deterministic placement of the groups and the packages as boxes | `graph` |
 | `core/plugin` | Runs an analyzer as a child process and enforces its limits | `core:` and `base:` only |
-| `core/view` | What the viewer knows without a window: the selection and its roles, the drawn edges, the hops, the project tree, the details, the snapshot rows, the search, and click detection | `graph`, `snapshot` |
+| `core/view` | What the viewer knows without a window: the selection and its roles, the drawn edges, the hops, the project tree, the details, the snapshot rows, the status bar's texts, the search, and click detection | `graph`, `snapshot` |
 | `core/renderer` | Camera, picking, labels, and drawing, with raylib | `vendor:raylib`, `graph`, `layout`, `view` |
 | `core/ui` | The Dear ImGui backend for raylib and the panels | `vendor:raylib`, the Dear ImGui bindings, `graph`, `renderer`, `snapshot`, `view` |
 | `core/yggdra` | The main package: the command line, the analyzer run, the window and its frame loop, and the scripted runs | every package above |
@@ -298,9 +298,12 @@ The edges of the roles are highlighted: orange on the side of what the selection
 **Right panel** (`Details`), in two tabs:
 
 - **Selection.** The facts of the selection (kind, name, ID, directory or `file:line:col`, and a link to what contains it), then its edges in sections: `Imports` and `Imported by` for a package, and `Calls` and `Called by` where they exist. Each entry shows the other end's name, with its ID in a tooltip, and its certainty, in orange when unresolved. Its arrow opens the entry to its sites, one `file:line:col` each, and a click on the entry selects its other end. Below the edges are the members: the declarations of a package, the methods of a type or an interface, and the directories and packages of a directory. A click on a member selects it.
-- **Snapshot.** The analyzer, `complete` or `incomplete (<n> errors)`, the counts, the `header.context` entries, and the diagnostics with severity, location, and the start of the message. The whole message is in a tooltip.
+- **Snapshot.** The analyzer, the status (`complete` or `incomplete (<n> errors)`, as in the status bar), the counts, the `header.context` entries, and the diagnostics with severity, location, and the start of the message. The whole message is in a tooltip.
 
-**Status bar**, from the left: `complete`, or `incomplete (<n> errors)` in orange; the counts of nodes, packages (with the external ones), imports, calls, and warnings; the view; the selection; and the box under the pointer.
+**Status bar**, from the left: `complete` in green, or `incomplete (<n> errors)` in orange; the counts `<n> nodes, <p> packages (<x> external), <i> imports, <c> calls, <w> warnings`; the view; the selection; and the box under the pointer.
+
+- Each noun that counts exactly `1` is in the singular, as in the summary line of `open` and `scan` ([What the Commands Print](#what-the-commands-print)): `incomplete (1 error)`, `1 node`, `1 package`, `1 import`, `1 call`, `1 warning`. `0` and every other count are plural. The `1` of `(1 external)` has no noun.
+- `core/view` makes the status and the counts once per snapshot (`Snapshot_Info.status` and `counts_line`, covered by its tests), and `core/ui` draws them and counts nothing.
 
 ### Limits
 
@@ -308,12 +311,11 @@ The edges of the roles are highlighted: orange on the side of what the selection
 - A diagnostic row is cut at the panel's edge. The panels are fixed at 280 and 320 pixels.
 - The name of the box under the pointer in the status bar is one frame behind.
 - All external packages are one group, and the default edge mode hides their edges.
-- The status bar's counts line writes `1 warnings` and `1 errors` for one. The summary line of `open` and `scan`, and the Snapshot tab, use the singular.
 - A window shows the graph only after the analysis ended. Nothing is drawn while an analyzer runs.
 
 ## Scripted Runs
 
-A script drives the program without a user. It feeds synthetic input frames to the code that real input reaches, checks what the program did after each step, and names the frames to write as PNG files. `--frames` and `--script` runs ignore the real keyboard and mouse, use a fixed frame time of 1/60 s, and do not ask for vsync. The interactive path (real mouse and keyboard, vsync, closing the window) is therefore not run by any script. The owner checks it by hand.
+A script drives the program without a user. It feeds synthetic input frames to the code that real input reaches, checks what the program did after each step, and names the frames to write as PNG files. `--frames` and `--script` runs ignore the real keyboard and mouse, use a fixed frame time of 1/60 s, and do not ask for vsync. The interactive path (real mouse and keyboard, vsync, closing the window) is therefore not run by any script. The project owner's hands-on check of it was not performed: the owner chose to merge design Phase 2 without it ([initial-plan.md §9](initial-plan.md#9-implementation-sequence)), so it stays to be checked by hand.
 
 | Script | Steps | Screenshots | Checks |
 | --- | --- | --- | --- |
