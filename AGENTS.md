@@ -32,7 +32,7 @@ These instructions apply to the entire repository. Keep this file short and repo
 
 Package-specific instructions belong in separate documents, **not** in this file. Add Markdown links here as those documents are created, and read the relevant documents before editing their components.
 
-- [Development environment](docs/development.md): the Nix dev shell, how tool versions are pinned, the commands that build, test, format, and run the Go analyzer, the core, and the viewer (the viewer spike stays as a record), the rules check of `tools/corecheck`, and the checks to run after changing the flake.
+- [Development environment](docs/development.md): the Nix dev shell, how tool versions are pinned, the commands that build, test, format, and run the Go analyzer, the core, and the viewer (the viewer spike stays as a record), the rules check of `tools/corecheck`, the full check that CI runs (`tools/check.sh`), and the checks to run after changing the flake.
 - [Graph contract](docs/contract.md): how an analyzer is run, and the record stream analyzers write and the core reads. Read it before changing either side.
 - [Go analyzer](docs/go-analyzer.md): how the Go analyzer loads a module and what it records. Read it before changing the analyzer or its fixtures.
 - [Core and viewer](docs/core.md): the rules for the packages under `core/` (snapshot reader, graph, layout, analyzer run, command line, viewer, scripted runs), which `tools/corecheck` checks in its Packages section. Read it before changing anything under `core/` or `tools/corecheck`.
