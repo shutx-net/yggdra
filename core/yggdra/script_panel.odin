@@ -11,7 +11,9 @@ import "core:strings"
 import rl "vendor:raylib"
 
 // The `panel` script: the panels of the viewer, driven through Dear ImGui's input path like a user
-// would. It opens the project tree to a package and a declaration of it and clicks them, reads the
+// would. The project tree is the view's expansion: it starts with every directory open, and opening
+// the package's row expands its box, so that its declarations are boxes of the view. The script
+// clicks the package and a declaration of it in the tree, reads the
 // details of each (the calls of the declaration with the unresolved one, the imports of the
 // package opened to their sites, and the links that select the other end, a declaration, or the
 // package), then types into the search, deletes a character, presses Escape and Enter, and clicks
@@ -24,8 +26,8 @@ import rl "vendor:raylib"
 // by a step that clicks what it showed.
 
 // The package that the script works on, and a declaration of it: the first package of the first
-// directory, and its first declaration. The tree shows both after the first directory and the
-// package are opened.
+// directory, and its first declaration. The tree shows the package from the start, and the
+// declaration after the package's row is opened.
 script_panel :: proc(
 	app: ^App,
 	allocator := context.allocator,
@@ -64,9 +66,9 @@ script_panel :: proc(
 			check = check_panel_start,
 			screenshot = "20-start",
 		},
+		// The first directory is open at the start: nothing is clicked, and the step checks it.
 		Script_Step {
 			name = "open-root",
-			ops = ops_of(allocator, Click{Target{kind = .Tree_Group_Arrow, index = int(root)}}),
 			settle = 3,
 			check = check_root_opened,
 			screenshot = "21-tree-root",
@@ -157,6 +159,14 @@ script_panel :: proc(
 			settle = 3,
 			check = check_root_closed,
 		},
+		// The directory's box is collapsed in the view too, with the package inside it, so the
+		// directory opens again before the package is clicked in the view.
+		Script_Step {
+			name = "reopen-root",
+			ops = ops_of(allocator, Click{Target{kind = .Tree_Group_Arrow, index = int(root)}}),
+			settle = 3,
+			check = check_root_reopened,
+		},
 		Script_Step {
 			name = "clear-selection",
 			ops = ops_of(allocator, Click{Target{kind = .Corner}}),
@@ -239,10 +249,10 @@ script_panel :: proc(
 // ---------------------------------------------------------------------------
 // The checks of the tree.
 
-// How many rows the tree has when only the first directory is open.
-rows_after_root :: proc(g: ^graph.Graph) -> int {
-	root := g.groups[g.roots[0]]
-	return len(g.roots) + len(root.groups) + len(root.packages)
+// How many rows the tree has at the start: every directory is open and every package closed, so a
+// row for each directory and each package, which are the boxes that the view shows.
+rows_at_start :: proc(g: ^graph.Graph) -> int {
+	return len(g.groups) + g.counts.module_packages + g.counts.external_packages
 }
 
 check_panel_start :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
@@ -251,23 +261,21 @@ check_panel_start :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	if panels.search_input == {} {
 		return false, "the panel recorded no search input"
 	}
-	if len(app.panels.tree.rows) != len(app.g.roots) {
+	if want := rows_at_start(app.g); len(app.panels.tree.rows) != want {
 		return false, fmt.tprintf(
-			"the tree starts with %d rows, not the %d root groups",
+			"the tree starts with %d rows, not the %d directories and packages",
 			len(app.panels.tree.rows),
-			len(app.g.roots),
+			want,
 		)
 	}
-	if len(panels.tree_rows) != len(app.g.roots) {
-		return false, fmt.tprintf(
-			"the panel drew %d tree rows, not the %d root groups",
-			len(panels.tree_rows),
-			len(app.g.roots),
-		)
+	if passed, why := check_rows_drawn(env, len(app.panels.tree.rows)); !passed {
+		return false, why
 	}
 	return check_overview_2d(env)
 }
 
+// The first directory is open from the start, as every directory is: its row is open and nothing
+// was clicked, the rows are those of the start, and the boxes below it are shown.
 check_root_opened :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	app := env.app
 	tree := &app.panels.tree
@@ -275,13 +283,16 @@ check_root_opened :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	if row := view.tree_row_of(tree, .Group, root); row != 0 || !view.tree_is_open(tree, 0) {
 		return false, fmt.tprintf("the first directory is at the row %d and is not open", row)
 	}
-	want := rows_after_root(app.g)
+	want := rows_at_start(app.g)
 	if len(tree.rows) != want {
 		return false, fmt.tprintf(
-			"the tree has %d rows after the first directory opened, want %d",
+			"the tree has %d rows with the first directory open, want %d",
 			len(tree.rows),
 			want,
 		)
+	}
+	if !app.state.expanded[graph.box_of_group(app.g, root)] {
+		return false, "the box of the first directory is not expanded in the view"
 	}
 	if passed, why := check_rows_drawn(env, want); !passed {
 		return false, why
@@ -290,6 +301,32 @@ check_root_opened :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 		return false, "opening a row selected something"
 	}
 	return true, ""
+}
+
+// The arrow of the first directory opened it again: the package inside it has a row and a box, as
+// before it closed.
+check_root_reopened :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
+	app := env.app
+	tree := &app.panels.tree
+	if row := view.tree_row_of(tree, .Group, app.g.roots[0]);
+	   row != 0 || !view.tree_is_open(tree, 0) {
+		return false, fmt.tprintf("the first directory is at the row %d and is not open", row)
+	}
+	node := env.script.package_node
+	if view.tree_row_of(tree, .Node, node) < 0 {
+		return false, "the tree has no row for the package after the directory opened"
+	}
+	if !view.box_visible(&app.state, graph.box_of_node(app.g, node)) {
+		return false, "the package has no box in the view after the directory opened"
+	}
+	if want := expected_boxes(app); len(tree.rows) != want {
+		return false, fmt.tprintf(
+			"the tree has %d rows, the view shows %d boxes",
+			len(tree.rows),
+			want,
+		)
+	}
+	return check_drawn(env)
 }
 
 // The tree drew its first rows, up to what fits in the panel.
@@ -335,13 +372,13 @@ check_tree_package :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	if env.app.camera == env.saved_camera {
 		return false, "the click on the package did not move the camera"
 	}
-	return check_node_selected_by_tree(env, env.script.package_node, rows_after_root(env.app.g))
+	return check_node_selected_by_tree(env, env.script.package_node, rows_at_start(env.app.g))
 }
 
 check_package_opened :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	app := env.app
 	node := env.script.package_node
-	want := rows_after_root(app.g) + len(app.g.children[node])
+	want := rows_at_start(app.g) + len(app.g.children[node])
 	if len(app.panels.tree.rows) != want {
 		return false, fmt.tprintf(
 			"the tree has %d rows after the package opened, want %d",
@@ -355,12 +392,28 @@ check_package_opened :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 			app.state.selection,
 		)
 	}
+	// Opening the row expanded the package's box: its declarations are boxes of the view, and the
+	// frame drew them.
+	if !app.state.expanded[graph.box_of_node(app.g, node)] {
+		return false, "opening the row did not expand the box of the package"
+	}
+	for child in app.g.children[node] {
+		if !view.box_visible(&app.state, graph.box_of_node(app.g, child)) {
+			return false, fmt.tprintf(
+				"the declaration %s has no box after its package opened",
+				app.g.snap.nodes[child].id,
+			)
+		}
+	}
+	if passed, why := check_drawn(env); !passed {
+		return false, why
+	}
 	return check_rows_drawn(env, want)
 }
 
 check_tree_declaration :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	app := env.app
-	want := rows_after_root(app.g) + len(app.g.children[env.script.package_node])
+	want := rows_at_start(app.g) + len(app.g.children[env.script.package_node])
 	return check_node_selected_by_tree(env, env.script.declaration, want)
 }
 
@@ -378,6 +431,7 @@ check_selection_framed :: proc(env: ^Script_Env) -> (ok: bool, message: string) 
 		app.r.extents[meaning],
 		nodes,
 		groups,
+		app.state.shown.visible,
 	)
 	defer delete(bounds)
 	if len(bounds) == 0 {
@@ -790,7 +844,7 @@ check_entry_opened :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 
 check_tree_package_again :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	app := env.app
-	rows := rows_after_root(app.g) + len(app.g.children[env.script.package_node])
+	rows := rows_at_start(app.g) + len(app.g.children[env.script.package_node])
 	return check_node_selected_by_tree(env, env.script.package_node, rows)
 }
 
@@ -888,6 +942,9 @@ check_hops :: proc(env: ^Script_Env, hops: i32) -> (ok: bool, message: string) {
 	// What the frame drew.
 	boxes := app.r.boxes[renderer.meaning_of(app.camera.preset)]
 	for box, i in boxes {
+		if !view.box_visible(state, i32(i)) {
+			continue
+		}
 		role := renderer.box_role(state, box)
 		if fill := renderer.box_fill_color(box.class, role, true); app.r.frame.fill[i] != fill {
 			return false, fmt.tprintf(

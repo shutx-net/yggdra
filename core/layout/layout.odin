@@ -1,5 +1,5 @@
-// Package layout places the packages of a graph, grouped by directory, as 3D
-// boxes.
+// Package layout places the packages of a graph, grouped by directory, and what
+// they hold, as 3D boxes.
 //
 // The package is deterministic, decides no styling, and puts no coordinates in
 // the graph or the snapshot. The result depends only on the graph's content,
@@ -7,8 +7,24 @@
 // or on a random number. What it may import, and that nothing in it recurses,
 // are rules of docs/core.md#packages, which tools/corecheck checks.
 //
-// Only directory groups and packages get a box in this phase; a type, an
-// interface, a function, and a method get none.
+// Every directory group and every node gets a box. The groups tile the root
+// square, a group tiles its child groups and its packages, a package tiles its
+// types, interfaces, and functions, and a type or an interface tiles its
+// methods, each in the inner rectangle of its container, by a squarified
+// treemap. The boxes are computed once from the graph alone: the layout knows no
+// expansion state, so expanding a container shows its children inside it and
+// moves no box, and collapsing hides them.
+//
+// A package of the module weighs 1 plus its declarations and methods, and an
+// external package weighs 1 whatever it contains, so the boxes of the groups and
+// the packages do not depend on the external declarations that the analyzer
+// records; a type, an interface, or a function weighs 1 plus its methods, a
+// method 1. The two meanings differ only in z. Flat puts a box at its
+// containment depth, one step above its container, so a declaration and a method
+// too. Import_Layer stands a package at its import layer, a declaration on the
+// top of its package, and a method on the top of its type or interface. `extent`
+// covers the groups and the packages only, so the fit of the overview does not
+// change with the declarations and methods, and `hash` covers every box.
 package layout
 
 import "../graph"
@@ -37,10 +53,10 @@ Box :: struct {
 Layout :: struct {
 	meaning:     Meaning,
 	groups:      []Box, // per group
-	nodes:       []Box, // per node; only a node with has_box has one, the others are zero
+	nodes:       []Box, // per node; every node has one (has_box)
 	group_depth: []i32, // per group: a root group is 0, each level of groups adds 1
-	node_depth:  []i32, // per node: that of its group plus 1; 0 for a node without a box
-	extent:      Box, // the root square in the plane, the boxes in z
+	node_depth:  []i32, // per node: that of its group plus 1 for a package, 2 for a type, an interface, or a function, 3 for a method
+	extent:      Box, // the root square in the plane, the boxes of the groups and the packages in z
 	allocator:   mem.Allocator,
 }
 
@@ -57,10 +73,16 @@ LEVEL :: 20.0
 FLAT_STEP :: 0.01
 FLAT_THICKNESS :: 0.01
 // Import_Layer, in LEVELs: the thickness of the ground that groups lie on, the
-// height gained per import layer, and the thickness of a package.
+// height gained per import layer, the thickness of a package, and the thickness
+// of a declaration or a method, which stands on the top of its package or of
+// its type or interface. A declaration and a method are thin enough that a
+// method on a type on a package stays below the next import layer
+// (PACKAGE_THICKNESS + 2 * DECL_THICKNESS < LAYER_STRIDE).
 GROUND_THICKNESS :: 0.01
 LAYER_STRIDE :: 2.0
 PACKAGE_THICKNESS :: 0.5
+DECL_THICKNESS :: 0.25
+#assert(PACKAGE_THICKNESS + 2 * DECL_THICKNESS < LAYER_STRIDE)
 
 // The padding around the children of a group at depth 0, and the header band
 // for its label, in plane units. Both shrink by their decay for each level of
@@ -80,10 +102,11 @@ HEADER_MAX_FRACTION :: 0.15
 CELL_INSET :: 0.25
 CELL_INSET_MAX_FRACTION :: 0.1
 
-// Whether the node has a box in a layout of `g`: a package has one, and in this
-// phase nothing else does.
+// Whether the node has a box in a layout of `g`: every node does, a package, a
+// type, an interface, a function, and a method; a number that is no node has
+// none.
 has_box :: proc(g: ^graph.Graph, node: i32) -> bool {
-	return node >= 0 && int(node) < len(g.snap.nodes) && g.snap.nodes[node].kind == .Package
+	return node >= 0 && int(node) < len(g.snap.nodes)
 }
 
 @(private)
@@ -91,28 +114,30 @@ Rect :: struct {
 	x0, y0, x1, y1: f64,
 }
 
-// One thing to place in a container: a group or a package.
+// One thing to place in a container: a group, or a node (a package, a type, an
+// interface, a function, or a method).
 @(private)
 Item :: struct {
 	weight:   f64,
-	key:      string, // the ID of a package or the path of a group, to break ties
+	key:      string, // the ID of a node or the path of a group, to break ties
 	index:    i32, // the group or the node
 	is_group: bool,
 }
 
 @(private)
 Placer :: struct {
-	g:         ^graph.Graph,
-	l:         ^Layout,
-	layers:    []i32, // Import_Layer only: the import layer of each node
-	package_w: []f64, // per node; only packages are set
-	group_w:   []f64,
-	items:     [dynamic]Item,
-	cells:     [dynamic]Rect,
-	stack:     [dynamic]i32, // the groups whose contents are still to be placed
+	g:          ^graph.Graph,
+	l:          ^Layout,
+	layers:     []i32, // Import_Layer only: the import layer of each node
+	package_w:  []f64, // per node; only packages are set
+	group_w:    []f64,
+	items:      [dynamic]Item,
+	cells:      [dynamic]Rect,
+	stack:      [dynamic]i32, // the groups whose contents are still to be placed
+	containers: [dynamic]i32, // the nodes that have children, whose children are still to be placed
 }
 
-// Places every group and every package of `g`. Free the result with destroy.
+// Places every group and every node of `g`. Free the result with destroy.
 compute :: proc(g: ^graph.Graph, meaning: Meaning, allocator := context.allocator) -> (l: Layout) {
 	nodes, groups := len(g.snap.nodes), len(g.groups)
 	l.meaning = meaning
@@ -129,10 +154,12 @@ compute :: proc(g: ^graph.Graph, meaning: Meaning, allocator := context.allocato
 	p.items.allocator = allocator
 	p.cells.allocator = allocator
 	p.stack.allocator = allocator
+	p.containers.allocator = allocator
 	defer {
 		delete(p.items)
 		delete(p.cells)
 		delete(p.stack)
+		delete(p.containers)
 	}
 
 	if meaning == .Import_Layer {
@@ -140,15 +167,18 @@ compute :: proc(g: ^graph.Graph, meaning: Meaning, allocator := context.allocato
 	}
 	defer delete(p.layers, allocator)
 
-	// Weights: a package weighs 1 plus the number of its descendants, its
-	// declarations and their methods, so that its area shows its size and a
-	// later expansion can place its children inside it without moving any box.
-	// A group weighs the sum of its members'. Every node adds 1 to its package,
-	// a package being its own, so the order of the nodes does not matter.
+	// Weights: a package of the module weighs 1 plus the number of its
+	// descendants, its declarations and their methods, so that its area shows its
+	// size and its children fit inside it without moving any box. An external
+	// package weighs 1 whatever it contains: the declarations of such a package
+	// are only those that a call reaches, and they must not take room from the
+	// module, so an expanded external package shows them inside a small box. A
+	// group weighs the sum of its members'. Every node adds 1 to its package, a
+	// package being its own, so the order of the nodes does not matter.
 	p.package_w = make([]f64, nodes, allocator)
 	defer delete(p.package_w, allocator)
-	for pk in g.package_of {
-		if pk >= 0 {
+	for pk, node in g.package_of {
+		if pk >= 0 && (i32(node) == pk || !g.snap.nodes[pk].external) {
 			p.package_w[pk] += 1
 		}
 	}
@@ -184,13 +214,24 @@ compute :: proc(g: ^graph.Graph, meaning: Meaning, allocator := context.allocato
 		for pk in group.packages {
 			append(&p.items, Item{p.package_w[pk], g.snap.nodes[pk].id, pk, false})
 		}
-		box := l.groups[gi]
 		depth := int(l.group_depth[gi])
-		inner := inner_rect_f64(
-			Rect{f64(box.min.x), f64(box.min.y), f64(box.max.x), f64(box.max.y)},
-			depth,
-		)
-		place_items(&p, inner, depth + 1)
+		place_items(&p, inner_rect_f64(box_rect(l.groups[gi]), depth), depth + 1)
+	}
+
+	// Each package holds its types, interfaces, and functions in its inner
+	// rectangle, and each type and interface its methods, the same way at its own
+	// depth. A work list of the nodes that have children, which place_items fills
+	// as it places a node, takes the containment to its end: a package, a
+	// declaration, a method, which the contract's rules make at most three levels.
+	for len(p.containers) > 0 {
+		node := pop(&p.containers)
+		clear(&p.items)
+		for child in g.children[node] {
+			weight := 1 + f64(len(g.children[child]))
+			append(&p.items, Item{weight, g.snap.nodes[child].id, child, false})
+		}
+		depth := int(l.node_depth[node])
+		place_items(&p, inner_rect_f64(box_rect(l.nodes[node]), depth), depth + 1)
 	}
 
 	// The extent: the root square in the plane, the boxes in z.
@@ -229,17 +270,15 @@ FNV_OFFSET :: 14695981039346656037
 FNV_PRIME :: 1099511628211
 
 // A hash of the layout, for comparing two layouts: FNV-1a 64 over the ID and
-// the box of each node that has one, in node order, then over the path and the
-// box of each group, in group order. The same graph and meaning give the same
-// value in every run and for any order of the records of the stream. The
-// layout must be that of the graph.
+// the box of each node, packages, declarations, and methods alike, in node
+// order, then over the path and the box of each group, in group order. The same
+// graph and meaning give the same value in every run and for any order of the
+// records of the stream. The layout must be that of the graph.
 hash :: proc(g: ^graph.Graph, l: ^Layout) -> u64 {
 	h := u64(FNV_OFFSET)
 	for node, i in g.snap.nodes {
-		if has_box(g, i32(i)) {
-			h = hash_bytes(h, node.id)
-			h = hash_box(h, l.nodes[i])
-		}
+		h = hash_bytes(h, node.id)
+		h = hash_box(h, l.nodes[i])
 	}
 	for group, i in g.groups {
 		h = hash_bytes(h, group.path)
@@ -287,12 +326,19 @@ hash_box :: proc(h: u64, b: Box) -> u64 {
 	return h
 }
 
-// The inner rectangle of a group's box at `depth`: the box less its padding and
-// its header band. The group's children lie inside it. The header band is the
-// strip along the min-y side, the place for the group's label.
+// The inner rectangle of the box of a group, a package, a type, or an
+// interface, which is at `depth` (group_depth or node_depth): the box less its
+// padding and its header band. Its children lie inside it. The header band is
+// the strip along the min-y side, the place for the label.
 inner_rect :: proc(b: Box, depth: int) -> (min_x, min_y, max_x, max_y: f32) {
-	r := inner_rect_f64(Rect{f64(b.min.x), f64(b.min.y), f64(b.max.x), f64(b.max.y)}, depth)
+	r := inner_rect_f64(box_rect(b), depth)
 	return f32(r.x0), f32(r.y0), f32(r.x1), f32(r.y1)
+}
+
+// The footprint of a box in the plane, in the precision of the placement.
+@(private)
+box_rect :: proc(b: Box) -> Rect {
+	return Rect{f64(b.min.x), f64(b.min.y), f64(b.max.x), f64(b.max.y)}
 }
 
 @(private)
@@ -344,11 +390,16 @@ place_items :: proc(p: ^Placer, rect: Rect, depth: int) {
 		} else {
 			p.l.nodes[item.index] = box
 			p.l.node_depth[item.index] = i32(depth)
+			if len(p.g.children[item.index]) > 0 {
+				append(&p.containers, item.index)
+			}
 		}
 	}
 }
 
 // The z range of an item at containment `depth`, as the meaning defines it.
+// Under Import_Layer a type, an interface, a function, or a method stands on the
+// top of the box of the node that holds it, which was placed before it.
 @(private)
 item_z :: proc(p: ^Placer, item: Item, depth: int) -> (z0, z1: f32) {
 	bottom, top: f64
@@ -357,12 +408,16 @@ item_z :: proc(p: ^Placer, item: Item, depth: int) -> (z0, z1: f32) {
 		bottom = f64(depth) * FLAT_STEP * LEVEL
 		top = bottom + FLAT_THICKNESS * LEVEL
 	case .Import_Layer:
-		if item.is_group {
+		switch {
+		case item.is_group:
 			bottom = 0
 			top = GROUND_THICKNESS * LEVEL
-		} else {
+		case p.g.snap.nodes[item.index].kind == .Package:
 			bottom = f64(p.layers[item.index]) * LAYER_STRIDE * LEVEL
 			top = bottom + PACKAGE_THICKNESS * LEVEL
+		case:
+			bottom = f64(p.l.nodes[p.g.snap.nodes[item.index].parent].max.z)
+			top = bottom + DECL_THICKNESS * LEVEL
 		}
 	}
 	return f32(bottom), f32(top)

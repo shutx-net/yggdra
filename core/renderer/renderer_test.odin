@@ -1000,6 +1000,7 @@ FIXTURES :: #directory + "../../fixtures/snapshots/"
 @(private = "file")
 FIXTURE_FILES := [?]string {
 	"golden/basic.jsonl",
+	"golden/calls.jsonl",
 	"golden/vendored.jsonl",
 	"valid/all-features.jsonl",
 	"valid/contract-example.jsonl",
@@ -1059,19 +1060,16 @@ test_draw_boxes_map_the_layout_to_raylib_coordinates_in_both_meanings :: proc(t:
 			boxes := build_draw_boxes(&g, l)
 			defer delete(boxes)
 
-			packages := 0
-			for node in g.snap.nodes {
-				packages += 1 if node.kind == .Package else 0
-			}
 			what := fmt.tprintf("%s, %v", rel, meaning)
+			// A box for every group and every node, in the graph's numbering of boxes.
 			if !testing.expectf(
 				t,
-				len(boxes) == len(g.groups) + packages,
-				"%s: %d boxes for %d groups and %d packages",
+				len(boxes) == graph.box_count(&g),
+				"%s: %d boxes for %d groups and %d nodes",
 				what,
 				len(boxes),
 				len(g.groups),
-				packages,
+				len(g.snap.nodes),
 			) {
 				continue
 			}
@@ -1105,27 +1103,75 @@ test_draw_boxes_map_the_layout_to_raylib_coordinates_in_both_meanings :: proc(t:
 					expect_near(t, box.min.y, f32(box.depth) * 0.2, 1e-4, "the level of a group")
 				}
 			}
-			previous := i32(-1)
-			next := len(g.groups)
 			for node, i in g.snap.nodes {
-				if node.kind != .Package {
-					continue
+				// The box of a node is the one after the groups' boxes at the node's index.
+				box := boxes[int(graph.box_of_node(&g, i32(i)))]
+				testing.expect(t, !box.is_group && box.index == i32(i), what)
+				want_class: Box_Class
+				switch node.kind {
+				case .Package:
+					want_class = .External if node.external else .Package
+				case .Type:
+					want_class = .External_Declaration if node.external else .Type
+				case .Interface:
+					want_class = .External_Declaration if node.external else .Interface
+				case .Function:
+					want_class = .External_Declaration if node.external else .Function
+				case .Method:
+					want_class = .External_Declaration if node.external else .Method
 				}
-				box := boxes[next]
-				next += 1
-				testing.expect(
+				testing.expectf(
 					t,
-					!box.is_group && box.index == i32(i) && box.index > previous,
+					box.class == want_class,
+					"%s: %s is a %v and was given the class %v, want %v",
 					what,
-				)
-				previous = box.index
-				testing.expect_value(
-					t,
+					node.id,
+					node.kind,
 					box.class,
-					Box_Class.External if node.external else Box_Class.Package,
+					want_class,
 				)
 				testing.expect_value(t, box.depth, l.node_depth[i])
 				expect_mapped(t, box, l.nodes[i], what)
+				if node.kind != .Package {
+					// A declaration stands on its package and a method on its type: in the plane
+					// inside the container, and in the 3d view on its top.
+					container := boxes[int(graph.container_box(&g, graph.box_of_node(&g, i32(i))))]
+					testing.expectf(
+						t,
+						box.min.x >= container.min.x &&
+						box.max.x <= container.max.x &&
+						box.min.z >= container.min.z &&
+						box.max.z <= container.max.z,
+						"%s: %s lies outside its container in the plane",
+						what,
+						node.id,
+					)
+					if meaning == .Import_Layer {
+						expect_near(
+							t,
+							box.min.y,
+							container.max.y,
+							1e-3,
+							"it stands on its container",
+						)
+						expect_near(
+							t,
+							box.size.y,
+							layout.DECL_THICKNESS * layout.LEVEL,
+							1e-3,
+							"its thickness",
+						)
+					} else {
+						expect_near(
+							t,
+							box.min.y,
+							f32(box.depth) * 0.2,
+							1e-4,
+							"the level of a declaration",
+						)
+					}
+					continue
+				}
 				if meaning == .Import_Layer {
 					// The import layer is the height: 2 levels of 20 units for each layer.
 					want := f32(layers[i]) * layout.LAYER_STRIDE * layout.LEVEL
@@ -1141,18 +1187,22 @@ test_draw_boxes_map_the_layout_to_raylib_coordinates_in_both_meanings :: proc(t:
 					expect_near(t, box.min.y, f32(box.depth) * 0.2, 1e-4, "the level of a package")
 				}
 			}
-			// The plane is the square 0 to 1000 in X and Z, and the heights are the extent's.
+			// The plane is the square 0 to 1000 in X and Z, and the heights of the groups and the
+			// packages are the extent's. A declaration or a method stands above its package, and
+			// the extent leaves it out.
 			for box in boxes {
 				testing.expect(
 					t,
 					box.min.x >= 0 && box.max.x <= 1000 && box.min.z >= 0 && box.max.z <= 1000,
 					what,
 				)
-				testing.expect(
-					t,
-					box.min.y >= l.extent.min.z && box.max.y <= l.extent.max.z + 1e-4,
-					what,
-				)
+				if box.is_group || box.class == .Package || box.class == .External {
+					testing.expect(
+						t,
+						box.min.y >= l.extent.min.z && box.max.y <= l.extent.max.z + 1e-4,
+						what,
+					)
+				}
 			}
 		}
 	}
@@ -1184,7 +1234,7 @@ test_a_package_with_a_layer_stands_above_the_ground_in_the_3d_view :: proc(t: ^t
 }
 
 @(test)
-test_node_box_finds_the_box_of_a_package_and_nothing_else :: proc(t: ^testing.T) {
+test_node_box_finds_the_box_of_every_node_after_the_groups :: proc(t: ^testing.T) {
 	for rel in FIXTURE_FILES {
 		g, ok := load_fixture(t, rel)
 		if !ok {
@@ -1197,21 +1247,20 @@ test_node_box_finds_the_box_of_a_package_and_nothing_else :: proc(t: ^testing.T)
 		defer delete(boxes)
 		for node, i in g.snap.nodes {
 			found := node_box(boxes, len(g.groups), i32(i))
-			if node.kind == .Package {
-				has_box := found >= i32(len(g.groups)) && int(found) < len(boxes)
-				testing.expectf(t, has_box, "%s: the package %s has no box", rel, node.id)
-				if has_box {
-					testing.expect_value(t, boxes[found].index, i32(i))
-				}
-			} else {
-				testing.expectf(
-					t,
-					found == -1,
-					"%s: %s is not a package and has the box %d",
-					rel,
-					node.id,
-					found,
-				)
+			want := len(g.groups) + i
+			testing.expectf(
+				t,
+				int(found) == want,
+				"%s: %s (%v) has the box %d, want %d",
+				rel,
+				node.id,
+				node.kind,
+				found,
+				want,
+			)
+			if found >= 0 && int(found) < len(boxes) {
+				testing.expect_value(t, boxes[found].index, i32(i))
+				testing.expect(t, !boxes[found].is_group, "a node's box is no group's")
 			}
 		}
 		testing.expect_value(t, node_box(boxes, len(g.groups), -1), -1)
@@ -1374,8 +1423,12 @@ test_the_bounds_to_frame_are_those_of_the_targets :: proc(t: ^testing.T) {
 					0,
 					"the highest point of the layout",
 				)
-				// Every box lies inside it.
+				// Every group and package lies inside it. A declaration stands above them and the
+				// extent leaves it out.
 				for box in boxes {
+					if !box.is_group && box.class != .Package && box.class != .External {
+						continue
+					}
 					testing.expectf(
 						t,
 						box.min.x >= bounds[0].min.x &&
@@ -2047,7 +2100,7 @@ visible_top :: proc(
 				continue
 			}
 			origin, direction := screen_ray(&projector, screen)
-			if pick_box(boxes, origin, direction) == i32(box_index) {
+			if pick_box(boxes, origin, direction, e.s.shown.visible) == i32(box_index) {
 				return screen, true
 			}
 		}
@@ -2066,16 +2119,39 @@ pointer_frame :: proc(
 	view_pointer(&e.r, &e.s, &e.p, input, preset, camera, e.window, e.rect)
 }
 
-// A click: the frame of the press, then the frame of the release, at one pixel.
+// A click: the frame of the press, then the frame of the release, at one pixel. Each frame takes
+// `dt` seconds, a second by default, so that two clicks one after the other are not a double-click.
 @(private = "file")
-pointer_click :: proc(e: ^Pointer_Env, preset: Camera_Preset, camera: rl.Camera3D, pixel: [2]f32) {
+pointer_click :: proc(
+	e: ^Pointer_Env,
+	preset: Camera_Preset,
+	camera: rl.Camera3D,
+	pixel: [2]f32,
+	dt: f32 = 1,
+) {
 	pointer_frame(
 		e,
 		preset,
 		camera,
-		{mouse_pos = pixel, buttons_down = {.Left}, buttons_pressed = {.Left}},
+		{mouse_pos = pixel, buttons_down = {.Left}, buttons_pressed = {.Left}, delta_time = dt},
 	)
-	pointer_frame(e, preset, camera, {mouse_pos = pixel, buttons_released = {.Left}})
+	pointer_frame(
+		e,
+		preset,
+		camera,
+		{mouse_pos = pixel, buttons_released = {.Left}, delta_time = dt},
+	)
+}
+
+// The last box that the view shows, in the order of the boxes: a hidden box has no top to point at.
+@(private = "file")
+last_shown_box :: proc(e: ^Pointer_Env) -> int {
+	for i := len(e.s.shown.visible) - 1; i >= 0; i -= 1 {
+		if e.s.shown.visible[i] {
+			return i
+		}
+	}
+	return -1
 }
 
 @(test)
@@ -2121,7 +2197,7 @@ test_hovering_names_the_box_under_the_pointer_in_both_presets :: proc(t: ^testin
 			// Nothing under the pointer, no pointer, and a button held (a drag) hover nothing.
 			pointer_frame(e, preset, camera, {mouse_pos = {e.rect.min.x + 4, e.rect.max.y - 4}})
 			testing.expect_value(t, e.r.hovered, i32(-1))
-			pixel, _ := visible_top(e, preset, camera, len(boxes) - 1)
+			pixel, _ := visible_top(e, preset, camera, last_shown_box(e))
 			pointer_frame(e, preset, camera, {mouse_pos = pixel})
 			testing.expect(t, e.r.hovered >= 0, "a box is hovered before")
 			pointer_frame(e, preset, camera, {mouse_pos = NO_POINTER})
@@ -2144,8 +2220,7 @@ test_the_pointer_outside_the_view_rectangle_hovers_nothing :: proc(t: ^testing.T
 	defer pointer_env_destroy(e)
 	for preset in Camera_Preset {
 		camera := pointer_camera(e, preset)
-		boxes := e.r.boxes[meaning_of(preset)]
-		pixel, visible := visible_top(e, preset, camera, len(boxes) - 1)
+		pixel, visible := visible_top(e, preset, camera, last_shown_box(e))
 		testing.expect(t, visible, "a box has a visible top")
 		pointer_frame(e, preset, camera, {mouse_pos = pixel})
 		testing.expect(t, e.r.hovered >= 0, "the box is hovered in the view")
@@ -2231,7 +2306,7 @@ test_a_click_on_a_group_selects_the_group :: proc(t: ^testing.T) {
 		pixel, _, in_front := project(&projector, top)
 		testing.expect(t, in_front)
 		origin, direction := screen_ray(&projector, pixel)
-		if pick_box(boxes, origin, direction) != i32(gi) {
+		if pick_box(boxes, origin, direction, e.s.shown.visible) != i32(gi) {
 			continue
 		}
 		selected += 1
@@ -2281,7 +2356,7 @@ test_a_drag_and_other_presses_are_not_clicks :: proc(t: ^testing.T) {
 	for preset in Camera_Preset {
 		camera := pointer_camera(e, preset)
 		boxes := e.r.boxes[meaning_of(preset)]
-		pixel, visible := visible_top(e, preset, camera, len(boxes) - 1)
+		pixel, visible := visible_top(e, preset, camera, last_shown_box(e))
 		testing.expect(t, visible, "a box has a visible top")
 
 		// A press and a release 30 pixels apart are a drag, and nothing is selected, even with a
@@ -2367,7 +2442,7 @@ test_a_drag_and_other_presses_are_not_clicks :: proc(t: ^testing.T) {
 		pointer_click(e, preset, camera, pixel)
 		testing.expectf(
 			t,
-			e.s.selection == view.Selection{.Node, boxes[len(boxes) - 1].index},
+			e.s.selection == view.Selection{.Node, boxes[last_shown_box(e)].index},
 			"%v: a click selected %v",
 			preset,
 			e.s.selection,
@@ -2437,16 +2512,17 @@ test_a_highlighted_edge_has_the_color_of_its_side_at_every_hop :: proc(t: ^testi
 	view.select_node(&s, node_index(t, &g, module + "/cmd/tool"))
 	view.set_hops(&s, 2)
 	highlighted := 0
-	for edge, e in g.snap.edges {
-		if s.edge_highlighted[e] {
+	for a, i in s.aggregates {
+		if s.aggregate_highlighted[i] {
 			highlighted += 1
+			edge := g.snap.edges[a.edges[0]]
 			testing.expectf(
 				t,
-				edge_highlight_color(&s, e) == COLOR_OUT,
+				edge_highlight_color(&s, i) == COLOR_OUT,
 				"%s -> %s is %v at two hops from the tool, want the Out color",
 				g.snap.nodes[edge.source].id,
 				g.snap.nodes[edge.target].id,
-				edge_highlight_color(&s, e),
+				edge_highlight_color(&s, i),
 			)
 		}
 	}
@@ -2455,16 +2531,17 @@ test_a_highlighted_edge_has_the_color_of_its_side_at_every_hop :: proc(t: ^testi
 	// Going the other way: shapes is imported by basic, which the tool imports.
 	view.select_node(&s, node_index(t, &g, module + "/shapes"))
 	highlighted = 0
-	for edge, e in g.snap.edges {
-		if s.edge_highlighted[e] {
+	for a, i in s.aggregates {
+		if s.aggregate_highlighted[i] {
 			highlighted += 1
+			edge := g.snap.edges[a.edges[0]]
 			testing.expectf(
 				t,
-				edge_highlight_color(&s, e) == COLOR_IN,
+				edge_highlight_color(&s, i) == COLOR_IN,
 				"%s -> %s is %v at two hops into shapes, want the In color",
 				g.snap.nodes[edge.source].id,
 				g.snap.nodes[edge.target].id,
-				edge_highlight_color(&s, e),
+				edge_highlight_color(&s, i),
 			)
 		}
 	}
@@ -2473,18 +2550,1181 @@ test_a_highlighted_edge_has_the_color_of_its_side_at_every_hop :: proc(t: ^testi
 	// One hop is what it was: Out for the edges that start at the package, In for the others.
 	view.set_hops(&s, 1)
 	view.select_node(&s, node_index(t, &g, module))
-	for edge, e in g.snap.edges {
-		if s.edge_highlighted[e] {
+	for a, i in s.aggregates {
+		if s.aggregate_highlighted[i] {
+			edge := g.snap.edges[a.edges[0]]
 			want := COLOR_OUT if edge.source == s.home else COLOR_IN
 			testing.expectf(
 				t,
-				edge_highlight_color(&s, e) == want,
+				edge_highlight_color(&s, i) == want,
 				"%s -> %s is %v at one hop, want %v",
 				g.snap.nodes[edge.source].id,
 				g.snap.nodes[edge.target].id,
-				edge_highlight_color(&s, e),
+				edge_highlight_color(&s, i),
 				want,
 			)
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, phase 5: the lines that a frame draws are the aggregates that core/view says are drawn,
+// between the boxes of their ends.
+
+// The text of a line: the two boxes it joins, as the ID of a package and the path of a group, and
+// whether it is highlighted and on the Out side.
+@(private = "file")
+line_text :: proc(r: ^Renderer, g: ^graph.Graph, line: Line) -> string {
+	end :: proc(r: ^Renderer, g: ^graph.Graph, box: i32) -> string {
+		draw := r.boxes[.Flat][box]
+		if draw.is_group {
+			return fmt.tprintf("group %q", g.groups[draw.index].path)
+		}
+		return g.snap.nodes[draw.index].id
+	}
+	return fmt.tprintf(
+		"%s -> %s %s%s",
+		end(r, g, line.from),
+		end(r, g, line.to),
+		"h" if line.highlighted else ".",
+		"o" if line.out else ".",
+	)
+}
+
+@(private = "file")
+line_texts :: proc(r: ^Renderer, g: ^graph.Graph, lines: []Line) -> []string {
+	texts := make([dynamic]string, context.temp_allocator)
+	for line in lines {
+		append(&texts, line_text(r, g, line))
+	}
+	return texts[:]
+}
+
+@(private = "file")
+expect_texts :: proc(t: ^testing.T, got, want: []string, what: string, loc := #caller_location) {
+	testing.expectf(t, slice.equal(got, want), "%s:\ngot  %q\nwant %q", what, got, want, loc = loc)
+}
+
+// A renderer for a fixture, with its layouts, and the state of the view.
+@(private = "file")
+Line_Env :: struct {
+	g:       graph.Graph,
+	flat:    layout.Layout,
+	layered: layout.Layout,
+	r:       Renderer,
+	s:       view.State,
+}
+
+@(private = "file")
+line_env_make :: proc(t: ^testing.T, rel: string) -> (e: ^Line_Env, ok: bool) {
+	g, loaded := load_fixture(t, rel)
+	if !loaded {
+		return nil, false
+	}
+	e = new(Line_Env)
+	e.g = g
+	e.flat = layout.compute(&e.g, .Flat)
+	e.layered = layout.compute(&e.g, .Import_Layer)
+	e.r = renderer_make(&e.g, e.flat, e.layered, fixed_width)
+	e.s = view.make_state(&e.g)
+	return e, true
+}
+
+@(private = "file")
+line_env_destroy :: proc(e: ^Line_Env) {
+	view.destroy_state(&e.s)
+	renderer_destroy(&e.r)
+	layout.destroy(&e.flat)
+	layout.destroy(&e.layered)
+	graph.destroy(&e.g)
+	free(e)
+}
+
+@(test)
+test_the_lines_of_the_imports_kind_are_the_drawn_imports_edges_between_the_packages :: proc(
+	t: ^testing.T,
+) {
+	for rel in FIXTURE_FILES {
+		e, ok := line_env_make(t, rel)
+		if !ok {
+			continue
+		}
+		defer line_env_destroy(e)
+		defer free_all(context.temp_allocator)
+		for mode in view.Edge_Mode {
+			view.set_edge_mode(&e.s, mode)
+			lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+			// The edges that the mode draws, found from the snapshot's edges: no two packages are
+			// joined by more than one imports edge, so one line for each.
+			want := 0
+			for edge in e.g.snap.edges {
+				if edge.kind != .Imports || edge.source == edge.target {
+					continue
+				}
+				source, target := e.g.snap.nodes[edge.source], e.g.snap.nodes[edge.target]
+				if mode != .Module || (!source.external && !target.external) {
+					want += 1
+				}
+			}
+			if mode == .Selection {
+				want = 0 // nothing is selected
+			}
+			testing.expectf(
+				t,
+				len(lines) == want,
+				"%s, %v: %d lines, want %d",
+				rel,
+				mode,
+				len(lines),
+				want,
+			)
+			for line in lines {
+				// The ends of a line are the boxes of the two packages of an imports edge.
+				from, to := e.r.boxes[.Flat][line.from], e.r.boxes[.Flat][line.to]
+				found := false
+				for edge in e.g.snap.edges {
+					found ||=
+						edge.kind == .Imports &&
+						edge.source == from.index &&
+						edge.target == to.index
+				}
+				testing.expectf(
+					t,
+					!from.is_group && !to.is_group && found,
+					"%s, %v: a line from the box %d to the box %d is no imports edge",
+					rel,
+					mode,
+					line.from,
+					line.to,
+				)
+			}
+		}
+	}
+}
+
+@(test)
+test_the_highlighted_lines_come_last_and_carry_the_side_of_their_aggregate :: proc(t: ^testing.T) {
+	e, ok := line_env_make(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+
+	app :: "go:example.com/basic"
+	to_util :: app + " -> " + app + "/internal/util"
+	to_shapes :: app + " -> " + app + "/shapes"
+	tool_to_app :: app + "/cmd/tool -> " + app
+	lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{to_util + " ..", to_shapes + " ..", tool_to_app + " .."},
+		"nothing selected",
+	)
+
+	// Shapes is imported by basic, which the tool imports: two hops in, so both lines highlighted, on
+	// the In side, after the one that is not highlighted.
+	view.select_node(&e.s, node_index(t, &e.g, app + "/shapes"))
+	view.set_hops(&e.s, 2)
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{to_util + " ..", to_shapes + " h.", tool_to_app + " h."},
+		"two hops into shapes",
+	)
+	// What the tool imports, two hops out: every line highlighted leads away.
+	view.select_node(&e.s, node_index(t, &e.g, app + "/cmd/tool"))
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{to_util + " ho", to_shapes + " ho", tool_to_app + " ho"},
+		"two hops out of the tool",
+	)
+	for line in lines {
+		want := COLOR_OUT if line.out else COLOR_IN
+		testing.expect_value(t, edge_highlight_color(&e.s, int(line.aggregate)), want)
+	}
+	// The order: the lines that are not highlighted come before every highlighted line.
+	view.set_hops(&e.s, 1)
+	view.select_node(&e.s, node_index(t, &e.g, app + "/shapes"))
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{to_util + " ..", tool_to_app + " ..", to_shapes + " h."},
+		"one hop into shapes: the highlighted line last",
+	)
+}
+
+@(test)
+test_a_line_joins_the_boxes_that_the_aggregate_has_and_skips_what_has_no_line :: proc(
+	t: ^testing.T,
+) {
+	e, ok := line_env_make(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+
+	// The kind calls under the default expansion: five aggregates, of which the calls inside app and
+	// the unresolved calls have no line, and the one to ext is not drawn in the mode Module.
+	view.set_edge_kind(&e.s, .Calls)
+	testing.expect_value(t, len(e.s.aggregates), 5)
+	lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(t, line_texts(&e.r, &e.g, lines), {"app -> app/sub/dir .."}, "calls, module")
+	view.set_edge_mode(&e.s, .All)
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{"app -> app/sub/dir ..", "app -> ext .."},
+		"calls, all",
+	)
+	// The calls inside a package are aggregates between a box and itself: they are flagged by the
+	// view, as the imports of a package of itself are, and have no line.
+	flagged_self := 0
+	for a, i in e.s.aggregates {
+		if a.source == a.target && e.s.aggregate_drawn[i] {
+			flagged_self += 1
+		}
+	}
+	testing.expect_value(t, flagged_self, 2)
+
+	// A declaration has a box, so an aggregate from a declaration is a line from its box: Run calls
+	// the closed types Server and Store (by their methods), the package dir (by Load), and
+	// nothing it calls is hidden except what a closed type or package holds. The unresolved calls
+	// of Run have no line.
+	testing.expect(
+		t,
+		view.set_expanded(&e.s, graph.box_of_node(&e.g, node_index(t, &e.g, "app")), true),
+		"app expands",
+	)
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{
+			"app -> app/sub/dir ..",
+			"app#Run -> app#Server ..",
+			"app#Run -> app#Store ..",
+			"app#Run -> app/sub/dir ..",
+			"app#Server -> ext ..",
+		},
+		"calls, all, app expanded: the lines of the package and of its declarations",
+	)
+}
+
+@(test)
+test_a_collapsed_group_is_a_box_with_lines_and_an_anchor_above_it :: proc(t: ^testing.T) {
+	e, ok := line_env_make(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+
+	// The directory sub/dir collapses into one box, which app imports and which imports ext.
+	view.set_edge_mode(&e.s, .All)
+	dir_group := graph.box_of_group(&e.g, 1)
+	testing.expectf(t, e.g.groups[1].path == "sub/dir", "the group 1 is %q", e.g.groups[1].path)
+	testing.expect(t, view.set_expanded(&e.s, dir_group, false), "sub/dir collapses")
+	lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{`group "sub/dir" -> ext ..`, `app -> group "sub/dir" ..`, "app -> ext .."},
+		"sub/dir collapsed",
+	)
+	// The ends of a line have an anchor in both meanings: at the middle of the box, above its top.
+	for meaning in layout.Meaning {
+		anchors := anchor_points(&e.r, &e.s, meaning, context.temp_allocator)
+		for line in lines {
+			for end in ([?]i32{line.from, line.to}) {
+				box, anchor := e.r.boxes[meaning][end], anchors[end]
+				testing.expectf(
+					t,
+					anchor.x == box.center.x && anchor.z == box.center.z && anchor.y > box.max.y,
+					"%v: the anchor of the box %d is %v, over the box %v to %v",
+					meaning,
+					end,
+					anchor,
+					box.min,
+					box.max,
+				)
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, phase 6: a box for every group and node, of which the visible ones are drawn, picked,
+// named, and framed.
+
+@(test)
+test_the_colors_of_the_classes_differ_from_each_other_and_from_the_role_colors :: proc(
+	t: ^testing.T,
+) {
+	distance :: proc(a, b: rl.Color) -> f32 {
+		dr, dg, db := f32(a.r) - f32(b.r), f32(a.g) - f32(b.g), f32(a.b) - f32(b.b)
+		return math.sqrt(dr * dr + dg * dg + db * db)
+	}
+	// Far enough apart to tell on a screen, dimmed or not: the distance in the 255-cube.
+	MIN_DISTANCE :: 50
+	for a in Box_Class {
+		for b in Box_Class {
+			if int(a) < int(b) {
+				testing.expectf(
+					t,
+					distance(BASE_COLORS[a], BASE_COLORS[b]) >= MIN_DISTANCE,
+					"the colors of %v %v and %v %v are %.1f apart",
+					a,
+					BASE_COLORS[a],
+					b,
+					BASE_COLORS[b],
+					distance(BASE_COLORS[a], BASE_COLORS[b]),
+				)
+			}
+		}
+		for color, i in ([?]rl.Color{COLOR_SELECTION, COLOR_OUT, COLOR_IN, COLOR_UNRESOLVED_MARK}) {
+			testing.expectf(
+				t,
+				distance(BASE_COLORS[a], color) >= MIN_DISTANCE,
+				"the color of %v %v is %.1f from the role color %d %v",
+				a,
+				BASE_COLORS[a],
+				distance(BASE_COLORS[a], color),
+				i,
+				color,
+			)
+		}
+		testing.expectf(
+			t,
+			distance(BASE_COLORS[a], BACKGROUND_COLOR) >= MIN_DISTANCE,
+			"the color of %v is %.1f from the background",
+			a,
+			distance(BASE_COLORS[a], BACKGROUND_COLOR),
+		)
+		testing.expect_value(t, BASE_COLORS[a].a, u8(255))
+	}
+	// The mark of an unresolved call is a red that no role has.
+	testing.expect(
+		t,
+		COLOR_UNRESOLVED_MARK.r > 200 &&
+		COLOR_UNRESOLVED_MARK.g < 90 &&
+		COLOR_UNRESOLVED_MARK.b < 90,
+		"the mark of an unresolved call is red",
+	)
+}
+
+// The calls fixture with a pointer environment, and the boxes of the package `calls` and of its
+// function `Mixed`.
+@(private = "file")
+hidden_box_env :: proc(t: ^testing.T) -> (e: ^Pointer_Env, app, mixed: i32, ok: bool) {
+	env, made := pointer_env_make(t, "golden/calls.jsonl")
+	if !made {
+		return nil, 0, 0, false
+	}
+	app = graph.box_of_node(&env.g, node_index(t, &env.g, "go:example.com/calls"))
+	mixed = graph.box_of_node(&env.g, node_index(t, &env.g, "go:example.com/calls#Mixed"))
+	return env, app, mixed, true
+}
+
+@(test)
+test_a_hidden_box_is_not_picked_and_the_box_that_stands_for_it_is :: proc(t: ^testing.T) {
+	e, app, mixed, ok := hidden_box_env(t)
+	if !ok {
+		return
+	}
+	defer pointer_env_destroy(e)
+	camera := pointer_camera(e, .Top_Down)
+	boxes := e.r.boxes[.Flat]
+	projector := projector_make(camera, e.window)
+	// A ray down through the middle of the top of the declaration.
+	top := [3]f32{boxes[mixed].center.x, boxes[mixed].max.y, boxes[mixed].center.z}
+	pixel, _, in_front := project(&projector, top)
+	testing.expect(t, in_front, "the declaration is in front of the camera")
+	origin, direction := screen_ray(&projector, pixel)
+
+	// The package is collapsed: the declaration is not a box that can be picked, and the package is.
+	testing.expect(t, !view.box_visible(&e.s, mixed), "the declaration has no box in the view")
+	testing.expect_value(t, pick_box(boxes, origin, direction, e.s.shown.visible), app)
+	// Without the flags every box is a candidate, and the declaration lies above its package.
+	testing.expect_value(t, pick_box(boxes, origin, direction), mixed)
+	// Flags that show no box show none.
+	nothing := make([]bool, len(boxes), context.temp_allocator)
+	testing.expect_value(t, pick_box(boxes, origin, direction, nothing), -1)
+
+	// Expanded: the declaration is visible and is picked, as the pointer hovers and clicks it.
+	testing.expect(t, view.set_expanded(&e.s, app, true), "the package expands")
+	testing.expect_value(t, pick_box(boxes, origin, direction, e.s.shown.visible), mixed)
+	pointer_frame(e, .Top_Down, camera, {mouse_pos = pixel})
+	testing.expect_value(t, e.r.hovered, mixed)
+	view.clear_selection(&e.s)
+	pointer_click(e, .Top_Down, camera, pixel)
+	testing.expect_value(
+		t,
+		e.s.selection,
+		view.Selection{.Node, node_index(t, &e.g, "go:example.com/calls#Mixed")},
+	)
+
+	// Collapsed again: the same point hovers the package.
+	testing.expect(t, view.set_expanded(&e.s, app, false), "the package collapses")
+	pointer_frame(e, .Top_Down, camera, {mouse_pos = pixel})
+	testing.expect_value(t, e.r.hovered, app)
+}
+
+@(test)
+test_a_box_that_is_hidden_has_no_name_even_when_it_is_forced :: proc(t: ^testing.T) {
+	window := [2]f32{1280, 800}
+	camera := fitted_camera(.Top_Down, window, {GRAPH_YAW, GRAPH_PITCH})
+	projector := projector_make(camera, window)
+	boxes := [?]Draw_Box {
+		draw_box({100, 0, 100}, {400, 0.2, 300}, 1, 0),
+		draw_box({500, 0, 500}, {800, 0.2, 800}, 1, 1),
+	}
+	texts := [?]string{"shown", "hidden"}
+	forced := [?]bool{false, true}
+	visible := [?]bool{true, false}
+	candidates := collect_label_candidates(
+		boxes[:],
+		texts[:],
+		forced[:],
+		&projector,
+		fixed_width,
+		visible = visible[:],
+	)
+	defer delete(candidates)
+	testing.expectf(
+		t,
+		len(candidates) == 1 && candidates[0].box == 0,
+		"only the box that is shown has a name: %v",
+		candidates,
+	)
+	// Without flags both are named.
+	both := collect_label_candidates(boxes[:], texts[:], forced[:], &projector, fixed_width)
+	defer delete(both)
+	testing.expect_value(t, len(both), 2)
+}
+
+@(test)
+test_the_name_of_an_expanded_container_is_in_its_header_band_like_a_directory :: proc(
+	t: ^testing.T,
+) {
+	window := [2]f32{1280, 800}
+	camera := fitted_camera(.Top_Down, window, {GRAPH_YAW, GRAPH_PITCH})
+	projector := projector_make(camera, window)
+	texts := [?]string{"pkg", "type"}
+	forced := [?]bool{false, false}
+	// A package that is expanded, and a type that is not, of the same size.
+	boxes := [?]Draw_Box {
+		draw_box({100, 0, 100}, {400, 0.2, 300}, 1, 0),
+		draw_box({500, 0, 500}, {800, 0.2, 700}, 1, 1, .Type),
+	}
+	header := [?]bool{true, false}
+	candidates := collect_label_candidates(
+		boxes[:],
+		texts[:],
+		forced[:],
+		&projector,
+		fixed_width,
+		header = header[:],
+	)
+	defer delete(candidates)
+	if !testing.expectf(t, len(candidates) == 2, "candidates %v", candidates) {
+		return
+	}
+	for candidate in candidates {
+		face := face_on_screen(&projector, boxes[candidate.box])
+		if candidate.box == 0 {
+			// Along the header band, at the min-z edge, and placed after the packages (tier 2).
+			expect_near(t, candidate.x, face.x0 + 3, 0.01, "the left of the name of the container")
+			expect_near(t, candidate.y, face.y0 + 1, 0.01, "the top of the name of the container")
+			testing.expect_value(t, candidate.tier, u8(2))
+		} else {
+			// A declaration that is not expanded is named in its face, like a package.
+			expect_near(
+				t,
+				candidate.x + 12,
+				(face.x0 + face.x1) * 0.5,
+				0.6,
+				"the middle of the name of the type",
+			)
+			testing.expect_value(t, candidate.tier, u8(1))
+		}
+	}
+}
+
+@(test)
+test_the_bounds_to_frame_leave_out_the_boxes_that_are_hidden :: proc(t: ^testing.T) {
+	e, app, mixed, ok := hidden_box_env(t)
+	if !ok {
+		return
+	}
+	defer pointer_env_destroy(e)
+	boxes := e.r.boxes[.Flat]
+	extent := e.r.extents[.Flat]
+	mixed_node := node_index(t, &e.g, "go:example.com/calls#Mixed")
+
+	// A hidden node has no bounds, and a node that is shown has its box.
+	none := frame_bounds(&e.g, boxes, extent, {mixed_node}, nil, e.s.shown.visible)
+	testing.expectf(t, len(none) == 0, "the hidden declaration is framed as %v", none)
+	delete(none)
+	view.set_expanded(&e.s, app, true)
+	shown := frame_bounds(&e.g, boxes, extent, {mixed_node}, nil, e.s.shown.visible)
+	if testing.expect_value(t, len(shown), 1) {
+		testing.expect_value(t, shown[0], Bounds{min = boxes[mixed].min, max = boxes[mixed].max})
+	}
+	delete(shown)
+
+	// A directory that is collapsed is framed as its own box: the packages below it are hidden.
+	view.set_expanded(&e.s, graph.box_of_group(&e.g, 0), false)
+	collapsed := frame_bounds(&e.g, boxes, extent, nil, {0}, e.s.shown.visible)
+	if testing.expect_value(t, len(collapsed), 1) {
+		testing.expect_value(t, collapsed[0], Bounds{min = boxes[0].min, max = boxes[0].max})
+	}
+	delete(collapsed)
+	// Expanded, it is framed with the packages below it, as it always was; and without flags too.
+	view.set_expanded(&e.s, graph.box_of_group(&e.g, 0), true)
+	open := frame_bounds(&e.g, boxes, extent, nil, {0}, e.s.shown.visible)
+	all := frame_bounds(&e.g, boxes, extent, nil, {0})
+	testing.expect(t, len(open) > 1, "an expanded directory is framed with its packages")
+	testing.expect_value(t, len(open), len(all))
+	delete(open)
+	delete(all)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, phase 6: the dashes of an interface call, its shift sideways, the cross of an
+// unresolved call, the class of a line, and the anchors over expanded containers.
+
+// The distance of a point from the infinite line through a and b.
+@(private = "file")
+distance_to_line :: proc(point, a, b: [3]f32) -> f32 {
+	d := b - a
+	t := linalg.dot(point - a, d) / linalg.dot(d, d)
+	return linalg.length(point - (a + d * t))
+}
+
+@(test)
+test_a_dashed_line_is_a_bounded_number_of_segments_on_the_line :: proc(t: ^testing.T) {
+	// Lines of every length from a hair to farther than the layout is wide, in every direction
+	// that matters: along each axis, slanted, and straight up.
+	ends := [?][2][3]f32 {
+		{{0, 0, 0}, {1e-3, 0, 0}},
+		{{0, 0, 0}, {1, 0, 0}},
+		{{10, 0.2, 10}, {40, 0.2, 10}},
+		{{10, 0.2, 10}, {10, 0.2, 90}},
+		{{100, 0.4, 100}, {700, 1.4, 300}},
+		{{0, 0, 0}, {1000, 0, 1000}},
+		{{0, 410, 0}, {1000, 0, 1000}},
+		{{500, 0, 500}, {500, 400, 500}},
+		{{0, 0, 0}, {1e5, 3e4, -2e5}},
+		{{0, 0, 0}, {1e9, 0, 0}},
+		{{1000, 5, 1000}, {0, 5, 0}},
+	}
+	for line in ends {
+		a, b := line[0], line[1]
+		segments := dash_segments(a, b, context.temp_allocator)
+		length := linalg.length(b - a)
+		what := fmt.tprintf("%v to %v", a, b)
+		testing.expectf(
+			t,
+			len(segments) >= DASH_MIN && len(segments) <= MAX_DASHES,
+			"%s: %d dashes, want %d to %d",
+			what,
+			len(segments),
+			DASH_MIN,
+			MAX_DASHES,
+		)
+		if len(segments) == 0 {
+			continue
+		}
+		slack := 1e-4 * length + 1e-4
+		// The first dash starts where the line does, and the last ends where it ends.
+		last := segments[len(segments) - 1]
+		testing.expectf(
+			t,
+			linalg.length(segments[0].from - a) <= slack && linalg.length(last.to - b) <= slack,
+			"%s: the dashes run from %v to %v",
+			what,
+			segments[0].from,
+			last.to,
+		)
+		direction := (b - a) / length
+		previous_end := -f32(1)
+		dash := linalg.length(segments[0].to - segments[0].from)
+		for segment, i in segments {
+			testing.expectf(
+				t,
+				distance_to_line(segment.from, a, b) <= slack &&
+				distance_to_line(segment.to, a, b) <= slack,
+				"%s: the dash %d is off the line",
+				what,
+				i,
+			)
+			start := linalg.dot(segment.from - a, direction)
+			end := linalg.dot(segment.to - a, direction)
+			testing.expectf(
+				t,
+				end > start && (i == 0 || start > previous_end),
+				"%s: the dash %d (%v to %v) does not come after a gap that follows the one before (%v)",
+				what,
+				i,
+				start,
+				end,
+				previous_end,
+			)
+			// Every dash is as long as the first, and every gap as long as its share of it.
+			expect_near(
+				t,
+				linalg.length(segment.to - segment.from),
+				dash,
+				1e-3 * length + 1e-4,
+				"the length of a dash",
+			)
+			if i > 0 {
+				expect_near(
+					t,
+					start - previous_end,
+					dash * DASH_GAP / DASH_LENGTH,
+					1e-3 * length + 1e-4,
+					"the length of a gap",
+				)
+			}
+			previous_end = end
+		}
+	}
+	// A line of no length has no dash, and a long line has the most that there may be.
+	testing.expect_value(t, len(dash_segments({3, 4, 5}, {3, 4, 5}, context.temp_allocator)), 0)
+	testing.expect_value(
+		t,
+		len(dash_segments({0, 0, 0}, {1e6, 0, 0}, context.temp_allocator)),
+		MAX_DASHES,
+	)
+	// On a line of the layout the dashes are several pixels long at the overview, where a unit is
+	// about a pixel: neither specks nor strokes.
+	overview := dash_segments({0, 0, 0}, {400, 0, 0}, context.temp_allocator)
+	dash_length := linalg.length(overview[0].to - overview[0].from)
+	testing.expectf(
+		t,
+		dash_length >= 6 && dash_length <= 30,
+		"a dash of a line of 400 units is %v long",
+		dash_length,
+	)
+	free_all(context.temp_allocator)
+}
+
+@(test)
+test_a_shifted_line_is_parallel_to_the_line_and_never_on_it :: proc(t: ^testing.T) {
+	ends := [?][2][3]f32 {
+		{{0, 1, 0}, {100, 1, 0}},
+		{{0, 1, 0}, {0, 1, 100}},
+		{{10, 2, 30}, {90, 5, 70}},
+		{{500, 0.5, 500}, {200, 0.5, 900}},
+		{{5, 1, 5}, {5.001, 1, 5}},
+	}
+	flat :: proc(v: [3]f32) -> [3]f32 {
+		return {v.x, 0, v.z}
+	}
+	for line in ends {
+		a, b := line[0], line[1]
+		for amount in ([?]f32{SHIFT_AMOUNT, 1, 7.5, -SHIFT_AMOUNT}) {
+			from, to := shifted_line(a, b, amount)
+			what := fmt.tprintf("%v to %v by %v", a, b, amount)
+			// The same length and direction, and the heights as they were.
+			expect_near_vec(t, to - from, b - a, 1e-3, what)
+			expect_near(t, from.y, a.y, 0, "the height of the start")
+			expect_near(t, to.y, b.y, 0, "the height of the end")
+			// Seen from above it is |amount| away from the line, at both ends: it never lies on it.
+			expect_near(t, distance_to_line(flat(from), flat(a), flat(b)), abs(amount), 1e-3, what)
+			expect_near(t, distance_to_line(flat(to), flat(a), flat(b)), abs(amount), 1e-3, what)
+		}
+		// The other way along the same line the shift goes to the other side: the shifted lines of
+		// the two directions do not coincide either.
+		right_from, _ := shifted_line(a, b, SHIFT_AMOUNT)
+		back_from, _ := shifted_line(b, a, SHIFT_AMOUNT)
+		testing.expectf(
+			t,
+			abs(right_from.x - back_from.x) > 1e-3 || abs(right_from.z - back_from.z) > 1e-3,
+			"%v to %v: the shifts of the two directions are on the same side",
+			a,
+			b,
+		)
+	}
+	// A line straight up has no side seen from above: it is moved all the same.
+	from, to := shifted_line({50, 0, 50}, {50, 100, 50}, SHIFT_AMOUNT)
+	testing.expect(t, from.x != 50 || from.z != 50, "a vertical line is shifted too")
+	expect_near(t, from.y, 0, 0, "the start of a vertical line keeps its height")
+	expect_near(t, to.y, 100, 0, "and so does its end")
+	// No shift is no change.
+	from, to = shifted_line({1, 2, 3}, {4, 5, 6}, 0)
+	testing.expect_value(t, from, [3]f32{1, 2, 3})
+	testing.expect_value(t, to, [3]f32{4, 5, 6})
+}
+
+@(test)
+test_the_cross_of_an_unresolved_call_is_two_segments_that_meet_at_the_anchor :: proc(
+	t: ^testing.T,
+) {
+	for anchor in ([?][3]f32{{0, 0, 0}, {500, 1.4, 250}, {900, 130, 40}}) {
+		for half in ([?]f32{0.5, 3, 9}) {
+			cross := marker_lines(anchor, half)
+			what := fmt.tprintf("the cross of half %v at %v", half, anchor)
+			// Two segments of the same length, flat in the plane of the anchor.
+			for segment in cross {
+				expect_near(t, segment.from.y, anchor.y, 0, what)
+				expect_near(t, segment.to.y, anchor.y, 0, what)
+				expect_near(
+					t,
+					linalg.length(segment.to - segment.from),
+					2 * math.SQRT_TWO * half,
+					1e-4,
+					what,
+				)
+				// Both are centred on the anchor.
+				expect_near_vec(t, (segment.from + segment.to) * 0.5, anchor, 1e-3, what)
+			}
+			// They are not one segment drawn twice: they are at a right angle.
+			one, two := cross[0].to - cross[0].from, cross[1].to - cross[1].from
+			expect_near(t, linalg.dot(one, two), 0, 1e-3, what)
+		}
+	}
+}
+
+@(test)
+test_a_marker_has_a_size_that_follows_the_box_within_bounds :: proc(t: ^testing.T) {
+	small := draw_box({0, 0, 0}, {1, 1, 1})
+	medium := draw_box({0, 0, 0}, {20, 1, 30})
+	large := draw_box({0, 0, 0}, {600, 1, 400})
+	testing.expect_value(t, marker_half(small), MARKER_MIN)
+	testing.expect_value(t, marker_half(large), MARKER_MAX)
+	got := marker_half(medium)
+	testing.expectf(
+		t,
+		got > MARKER_MIN && got < MARKER_MAX,
+		"the half of the cross on a medium box is %v",
+		got,
+	)
+	// It follows the smaller side of the face, not the height.
+	expect_near(t, got, MARKER_SHARE * 20, 1e-4, "the half of the cross of a box 20 by 30")
+}
+
+@(test)
+test_the_cross_lies_in_a_corner_of_the_top_of_its_box_clear_of_the_name :: proc(t: ^testing.T) {
+	boxes := [?]Draw_Box {
+		draw_box({100, 0, 200}, {700, 1, 500}),
+		draw_box({10, 0, 20}, {30, 1, 60}),
+		draw_box({5, 0, 5}, {6, 1, 6}),
+	}
+	for box in boxes {
+		for height in ([?]f32{0.25, 130.05}) {
+			point := marker_point(box, height)
+			testing.expect_value(t, point.y, height)
+			testing.expectf(
+				t,
+				point.x >= box.min.x &&
+				point.x <= box.max.x &&
+				point.z >= box.min.z &&
+				point.z <= box.max.z,
+				"the cross at %v is off the box %v to %v",
+				point,
+				box.min,
+				box.max,
+			)
+			// In the corner at the greatest x and z, which neither the name in the middle of the face nor
+			// the name in the header band at the least z reaches: nearer the corner than the middle,
+			// and with the whole cross on the face when the box is large enough for it.
+			testing.expect(
+				t,
+				point.x >= box.center.x && point.z >= box.center.z,
+				"the cross is not in the corner of the face",
+			)
+			half := marker_half(box)
+			if min(box.size.x, box.size.z) >= 4 * half {
+				testing.expect(
+					t,
+					point.x > box.center.x &&
+					point.z > box.center.z &&
+					point.x + half <= box.max.x &&
+					point.z + half <= box.max.z,
+					"the cross is not in a corner of the face, whole",
+				)
+			}
+		}
+	}
+}
+
+@(test)
+test_a_line_carries_the_class_of_its_aggregate_and_an_unresolved_aggregate_is_a_marker :: proc(
+	t: ^testing.T,
+) {
+	e, ok := line_env_make(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+
+	// The calls of the module: the package calls calls into other, by a concrete call and by a call
+	// of a method of an interface. The package is collapsed, so the lines start at it.
+	view.set_edge_kind(&e.s, .Calls)
+	calls_box := graph.box_of_node(&e.g, node_index(t, &e.g, "go:example.com/calls"))
+	other_box := graph.box_of_node(&e.g, node_index(t, &e.g, "go:example.com/calls/other"))
+	lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+	concrete, interface_calls := 0, 0
+	for line in lines {
+		testing.expect_value(t, line.class, e.s.aggregates[line.aggregate].class)
+		testing.expect_value(t, line.from, calls_box)
+		testing.expect_value(t, line.to, other_box)
+		switch line.class {
+		case .Concrete:
+			concrete += 1
+		case .Interface:
+			interface_calls += 1
+		case .Unresolved:
+			testing.expect(t, false, "an unresolved aggregate has no line")
+		}
+	}
+	testing.expect_value(t, concrete, 1)
+	testing.expect_value(t, interface_calls, 1)
+
+	// The unresolved calls of the package are a cross on its box, one for the aggregate.
+	markers := collect_markers(&e.r, &e.s, context.temp_allocator)
+	if testing.expect_value(t, len(markers), 1) {
+		testing.expect_value(t, markers[0].box, calls_box)
+		testing.expect(t, e.s.aggregates[markers[0].aggregate].target < 0, "it has no target")
+		testing.expect(t, !markers[0].highlighted, "nothing is selected")
+	}
+
+	// Mixed is selected after its package expands: its unresolved aggregate is highlighted.
+	view.set_edge_mode(&e.s, .All)
+	view.set_expanded(&e.s, calls_box, true)
+	mixed_node := node_index(t, &e.g, "go:example.com/calls#Mixed")
+	view.select_node(&e.s, mixed_node)
+	markers = collect_markers(&e.r, &e.s, context.temp_allocator)
+	mixed_box := graph.box_of_node(&e.g, mixed_node)
+	found := false
+	for marker in markers {
+		if marker.box == mixed_box {
+			found = true
+			testing.expect(
+				t,
+				marker.highlighted,
+				"the selection's own unresolved calls are highlighted",
+			)
+		} else {
+			testing.expect(t, !marker.highlighted, "the unresolved calls of other boxes are not")
+		}
+	}
+	testing.expect(t, found, "Mixed has a cross")
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	interface_from_mixed := false
+	for line in lines {
+		interface_from_mixed ||=
+			line.from == mixed_box && line.class == .Interface && line.highlighted
+	}
+	testing.expect(
+		t,
+		interface_from_mixed,
+		"the call of Mixed to a method of an interface is a highlighted line",
+	)
+
+	// The kind imports has neither a class other than concrete nor a cross.
+	view.set_edge_kind(&e.s, .Imports)
+	for line in collect_lines(&e.r, &e.s, context.temp_allocator) {
+		testing.expect_value(t, line.class, graph.Call_Class.Concrete)
+	}
+	testing.expect_value(t, len(collect_markers(&e.r, &e.s, context.temp_allocator)), 0)
+}
+
+@(test)
+test_the_anchors_of_the_default_view_are_those_of_phase_2 :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		e, ok := line_env_make(t, rel)
+		if !ok {
+			continue
+		}
+		defer line_env_destroy(e)
+		defer free_all(context.temp_allocator)
+		for meaning in layout.Meaning {
+			anchors := anchor_points(&e.r, &e.s, meaning, context.temp_allocator)
+			boxes := e.r.boxes[meaning]
+			if !testing.expect_value(t, len(anchors), len(boxes)) {
+				continue
+			}
+			top := e.r.extents[meaning].max.y + EDGE_LIFT
+			for box, i in boxes {
+				if !view.box_visible(&e.s, i32(i)) {
+					continue
+				}
+				// Over the middle of the box, a little above its top; in the flat view above the
+				// whole layout, so that no box hides a line.
+				want_y := top if meaning == .Flat else box.max.y + EDGE_LIFT
+				want := [3]f32{box.center.x, want_y, box.center.z}
+				testing.expectf(
+					t,
+					anchors[i] == want,
+					"%s, %v: the anchor of the box %d is %v, want %v",
+					rel,
+					meaning,
+					i,
+					anchors[i],
+					want,
+				)
+			}
+		}
+	}
+}
+
+@(test)
+test_the_anchor_of_an_expanded_container_is_above_its_tallest_visible_child :: proc(
+	t: ^testing.T,
+) {
+	e, ok := line_env_make(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+	box_of :: proc(t: ^testing.T, e: ^Line_Env, id: string) -> i32 {
+		return graph.box_of_node(&e.g, node_index(t, &e.g, id))
+	}
+	calls_box := box_of(t, e, "go:example.com/calls")
+	stack_box := box_of(t, e, "go:example.com/calls#Stack")
+	push_box := box_of(t, e, "go:example.com/calls#Stack.Push")
+	other_box := box_of(t, e, "go:example.com/calls/other")
+	target_box := box_of(t, e, "go:example.com/calls#Target")
+	before: [layout.Meaning][][3]f32
+	for meaning in layout.Meaning {
+		before[meaning] = anchor_points(&e.r, &e.s, meaning, context.temp_allocator)
+	}
+
+	// Package and type expanded: in the 3d view the anchor of the package is above its declarations
+	// and their methods, and the anchors of other boxes did not move; in the flat view every anchor
+	// is above every box that is shown.
+	view.set_expanded(&e.s, calls_box, true)
+	view.set_expanded(&e.s, stack_box, true)
+	for meaning in layout.Meaning {
+		after := anchor_points(&e.r, &e.s, meaning, context.temp_allocator)
+		boxes := e.r.boxes[meaning]
+		highest := f32(0)
+		for box, i in boxes {
+			if view.box_visible(&e.s, i32(i)) {
+				highest = max(highest, box.max.y)
+			}
+		}
+		for anchor, i in after {
+			if !view.box_visible(&e.s, i32(i)) {
+				testing.expectf(
+					t,
+					anchor == {},
+					"%v: a hidden box has the anchor %v",
+					meaning,
+					anchor,
+				)
+				continue
+			}
+			testing.expectf(
+				t,
+				anchor.x == boxes[i].center.x && anchor.z == boxes[i].center.z,
+				"%v: the anchor of the box %d is not over its middle",
+				meaning,
+				i,
+			)
+			testing.expectf(
+				t,
+				anchor.y > boxes[i].max.y,
+				"%v: the anchor of the box %d is %v, not above its top %v",
+				meaning,
+				i,
+				anchor.y,
+				boxes[i].max.y,
+			)
+			if meaning == .Flat {
+				expect_near(
+					t,
+					anchor.y,
+					highest + EDGE_LIFT,
+					1e-5,
+					"the height of every anchor in the flat view",
+				)
+			}
+		}
+		if meaning == .Import_Layer {
+			// The method Push stands on the type Stack, which stands on the package: the anchors of
+			// the package and of the type are above the top of Push.
+			testing.expect(
+				t,
+				after[calls_box].y > boxes[push_box].max.y,
+				"the package is above its method",
+			)
+			testing.expect(
+				t,
+				after[stack_box].y > boxes[push_box].max.y,
+				"the type is above its method",
+			)
+			expect_near(
+				t,
+				after[calls_box].y,
+				max(boxes[push_box].max.y, boxes[calls_box].max.y) + EDGE_LIFT,
+				1e-3,
+				"the anchor of the package is above the tallest of what it holds",
+			)
+			// Another package, and a declaration with nothing below it, are as they were.
+			testing.expect_value(t, after[other_box], before[meaning][other_box])
+			expect_near(
+				t,
+				after[target_box].y,
+				boxes[target_box].max.y + EDGE_LIFT,
+				1e-5,
+				"a declaration's own top",
+			)
+		}
+	}
+
+	// Collapsed again, the anchors are what they were.
+	view.set_expanded(&e.s, calls_box, false)
+	for meaning in layout.Meaning {
+		again := anchor_points(&e.r, &e.s, meaning, context.temp_allocator)
+		testing.expect(
+			t,
+			slice.equal(again, before[meaning]),
+			"the anchors are those of the start again",
+		)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, phase 6: a double-click on a box expands or collapses it.
+
+@(test)
+test_a_double_click_expands_a_box_and_a_second_one_collapses_it :: proc(t: ^testing.T) {
+	e, app, mixed, ok := hidden_box_env(t)
+	if !ok {
+		return
+	}
+	defer pointer_env_destroy(e)
+	camera := pointer_camera(e, .Top_Down)
+	calls_node := node_index(t, &e.g, "go:example.com/calls")
+	pixel, found := visible_top(e, .Top_Down, camera, int(app))
+	testing.expect(t, found, "the package has a visible top")
+
+	// A single click selects the package and changes nothing else.
+	pointer_click(e, .Top_Down, camera, pixel)
+	testing.expect_value(t, e.s.selection, view.Selection{.Node, calls_node})
+	testing.expect(t, !e.s.expanded[app], "a single click does not expand")
+	testing.expect(t, !view.box_visible(&e.s, mixed), "the declarations are hidden")
+
+	// A second click at the same place within the time is a double-click: it expands the package,
+	// so the declarations are boxes.
+	before := e.s.structure_version
+	pointer_click(e, .Top_Down, camera, pixel, 0.05)
+	testing.expect(t, e.s.expanded[app], "a double-click expands the package")
+	testing.expect(t, view.box_visible(&e.s, mixed), "the declaration has a box")
+	testing.expect(t, e.s.structure_version > before, "the view changed")
+	testing.expect_value(t, e.s.selection, view.Selection{.Node, calls_node})
+
+	// Where the package's own face shows (the header band at its edge: its declarations lie in the
+	// rest), a double-click collapses it again.
+	box := e.r.boxes[.Flat][app]
+	projector := projector_make(camera, e.window)
+	header, _, in_front := project(&projector, {box.min.x + 2, box.max.y, box.min.z + 2})
+	testing.expect(t, in_front, "the header is in front of the camera")
+	origin, direction := screen_ray(&projector, header)
+	testing.expect_value(t, pick_box(e.r.boxes[.Flat], origin, direction, e.s.shown.visible), app)
+	pointer_click(e, .Top_Down, camera, header)
+	pointer_click(e, .Top_Down, camera, header, 0.05)
+	testing.expect(t, !e.s.expanded[app], "a double-click collapses the package again")
+	testing.expect(t, !view.box_visible(&e.s, mixed), "the declarations are hidden again")
+}
+
+@(test)
+test_a_double_click_selects_a_box_that_cannot_expand_and_expands_one_that_can :: proc(
+	t: ^testing.T,
+) {
+	e, app, mixed, ok := hidden_box_env(t)
+	if !ok {
+		return
+	}
+	defer pointer_env_destroy(e)
+	camera := pointer_camera(e, .Top_Down)
+	stack := graph.box_of_node(&e.g, node_index(t, &e.g, "go:example.com/calls#Stack"))
+	push := graph.box_of_node(&e.g, node_index(t, &e.g, "go:example.com/calls#Stack.Push"))
+	view.set_expanded(&e.s, app, true)
+
+	// A function has nothing to show: the double-click only selects it.
+	pixel, found := visible_top(e, .Top_Down, camera, int(mixed))
+	testing.expect(t, found, "Mixed has a visible top")
+	before := e.s.structure_version
+	pointer_click(e, .Top_Down, camera, pixel)
+	pointer_click(e, .Top_Down, camera, pixel, 0.05)
+	testing.expect_value(
+		t,
+		e.s.selection,
+		view.Selection{.Node, node_index(t, &e.g, "go:example.com/calls#Mixed")},
+	)
+	testing.expect_value(t, e.s.structure_version, before)
+
+	// A type has its methods: the double-click shows them as boxes.
+	pixel, found = visible_top(e, .Top_Down, camera, int(stack))
+	testing.expect(t, found, "Stack has a visible top")
+	pointer_click(e, .Top_Down, camera, pixel)
+	testing.expect(t, !view.box_visible(&e.s, push), "a single click on Stack shows no method")
+	pointer_click(e, .Top_Down, camera, pixel, 0.05)
+	testing.expect(t, e.s.expanded[stack], "a double-click expands Stack")
+	testing.expect(t, view.box_visible(&e.s, push), "its method has a box")
+}
+
+@(test)
+test_two_clicks_that_are_far_apart_or_far_between_are_no_double_click :: proc(t: ^testing.T) {
+	e, app, mixed, ok := hidden_box_env(t)
+	if !ok {
+		return
+	}
+	defer pointer_env_destroy(e)
+	camera := pointer_camera(e, .Top_Down)
+	pixel, _ := visible_top(e, .Top_Down, camera, int(app))
+
+	// More than 0.4 seconds apart.
+	pointer_click(e, .Top_Down, camera, pixel)
+	pointer_click(e, .Top_Down, camera, pixel, 0.3)
+	testing.expect(t, !e.s.expanded[app], "two clicks 0.6 seconds apart expand nothing")
+
+	// Close in time and 30 pixels apart.
+	other := pixel + {30, 0}
+	pointer_click(e, .Top_Down, camera, pixel)
+	pointer_click(e, .Top_Down, camera, other, 0.05)
+	testing.expect(t, !e.s.expanded[app], "two clicks in two places expand nothing")
+
+	// A drag between two clicks of the same place: two single clicks.
+	view.clear_selection(&e.s)
+	pointer_click(e, .Top_Down, camera, pixel)
+	pointer_frame(
+		e,
+		.Top_Down,
+		camera,
+		{mouse_pos = pixel, buttons_down = {.Left}, buttons_pressed = {.Left}, delta_time = 0.01},
+	)
+	pointer_frame(
+		e,
+		.Top_Down,
+		camera,
+		{mouse_pos = pixel + {40, 0}, buttons_released = {.Left}, delta_time = 0.01},
+	)
+	pointer_click(e, .Top_Down, camera, pixel, 0.05)
+	testing.expect(t, !e.s.expanded[app], "a drag between two clicks makes them single clicks")
+	testing.expect(t, !view.box_visible(&e.s, mixed), "nothing was expanded")
+
+	// A double-click on nothing clears the selection and expands nothing.
+	nothing := [2]f32{e.rect.min.x + 4, e.rect.max.y - 4}
+	view.select_node(&e.s, node_index(t, &e.g, "go:example.com/calls"))
+	before := e.s.structure_version
+	pointer_click(e, .Top_Down, camera, nothing)
+	pointer_click(e, .Top_Down, camera, nothing, 0.05)
+	testing.expect_value(t, e.s.selection, view.Selection{.None, -1})
+	testing.expect_value(t, e.s.structure_version, before)
 }

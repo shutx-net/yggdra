@@ -36,6 +36,7 @@ var (
 		{"basic", "basic", linuxAMD64},
 		{"basic-windows", "basic", []string{"-goos", "windows", "-goarch", "arm64", "-tags", "zeta,alpha"}},
 		{"broken", "broken", linuxAMD64},
+		{"calls", "calls", linuxAMD64},
 		{"toonew", "toonew", linuxAMD64},
 		{"vendored", "vendored", linuxAMD64},
 	}
@@ -107,12 +108,16 @@ func TestSubdirectory(t *testing.T) {
 }
 
 func TestDeterministic(t *testing.T) {
-	dir := fixtureDir(t, "basic")
-	first := analyzeDir(t, dir, linuxAMD64)
-	for i := 0; i < 2; i++ {
-		if again := analyzeDir(t, dir, linuxAMD64); again != first {
-			t.Fatalf("run %d differs from the first: %s", i+2, firstDifference(again, first))
-		}
+	for _, module := range []string{"basic", "calls"} {
+		t.Run(module, func(t *testing.T) {
+			dir := fixtureDir(t, module)
+			first := analyzeDir(t, dir, linuxAMD64)
+			for i := 0; i < 2; i++ {
+				if again := analyzeDir(t, dir, linuxAMD64); again != first {
+					t.Fatalf("run %d differs from the first: %s", i+2, firstDifference(again, first))
+				}
+			}
+		})
 	}
 }
 

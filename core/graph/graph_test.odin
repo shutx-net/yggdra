@@ -555,8 +555,9 @@ test_counts_and_incompleteness :: proc(t: ^testing.T) {
 	testing.expect_value(t, g.incomplete, true)
 
 	// golden/basic.jsonl: ten packages (four in the module, six external),
-	// five types, five interfaces, twelve functions, ten methods; ten imports
-	// edges and no calls edges; four warnings and no error.
+	// five types, five interfaces, sixteen functions (four of them external, the
+	// targets of calls), ten methods; ten imports edges and nine calls edges
+	// (eight established, one unresolved); four warnings and no error.
 	b, loaded := load_fixture(t, "golden/basic.jsonl")
 	if !loaded {
 		return
@@ -565,12 +566,12 @@ test_counts_and_incompleteness :: proc(t: ^testing.T) {
 	testing.expect_value(t, b.counts.nodes[.Package], 10)
 	testing.expect_value(t, b.counts.nodes[.Type], 5)
 	testing.expect_value(t, b.counts.nodes[.Interface], 5)
-	testing.expect_value(t, b.counts.nodes[.Function], 12)
+	testing.expect_value(t, b.counts.nodes[.Function], 16)
 	testing.expect_value(t, b.counts.nodes[.Method], 10)
 	testing.expect_value(t, b.counts.module_packages, 4)
 	testing.expect_value(t, b.counts.external_packages, 6)
 	testing.expect_value(t, b.counts.edges[.Imports], 10)
-	testing.expect_value(t, b.counts.edges[.Calls], 0)
+	testing.expect_value(t, b.counts.edges[.Calls], 9)
 	testing.expect_value(t, b.counts.errors, 0)
 	testing.expect_value(t, b.counts.warnings, 4)
 	testing.expect_value(t, b.incomplete, false)
@@ -1681,19 +1682,22 @@ test_search_puts_a_name_that_equals_the_text_first :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------
 // The real snapshots.
 
-// The directory that holds the two real snapshots of design Phase 0, which are
-// not in the repository. The test of them is skipped when this variable is not
-// set.
+// The directory that holds the two real snapshots of design Phase 0, as design
+// Phase 3 generated them again with calls. They are not in the repository. The
+// test of them is skipped when this variable is not set.
 @(private)
 REAL_SNAPSHOTS_ENV :: "YGGDRA_REAL_SNAPSHOTS"
 
-// What design Phases 0 and 1 measured on the real snapshots: neither has calls
-// edges or declarations of external packages.
+// What design Phase 3 measured on the real snapshots, which it generated again
+// with the calls edges and the external declaration nodes of the Go analyzer
+// (docs/initial-plan.md, section 9). A package that only a call reaches is an
+// external package, so the counts of packages are larger than those of Phase 0.
 @(private)
 Real_Snapshot :: struct {
 	file:                             string,
 	packages, module_packages:        int,
 	external_packages, imports_edges: int,
+	calls_edges:                      int,
 	largest_layer:                    i32,
 }
 
@@ -1707,8 +1711,8 @@ test_real_snapshots :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, 120 * time.Second)
 
 	real_snapshots := []Real_Snapshot {
-		{"x-tools-v0.52.0.jsonl", 304, 215, 89, 2213, 10},
-		{"modernc-sqlite-v1.61.1.jsonl", 48, 13, 35, 112, 3},
+		{"x-tools-v0.52.0.jsonl", 307, 215, 92, 2213, 15714, 10},
+		{"modernc-sqlite-v1.61.1.jsonl", 49, 13, 36, 112, 26590, 3},
 	}
 	for want in real_snapshots {
 		path := strings.concatenate({dir, "/", want.file})
@@ -1753,7 +1757,7 @@ test_real_snapshots :: proc(t: ^testing.T) {
 		testing.expect_value(t, g.counts.module_packages, want.module_packages)
 		testing.expect_value(t, g.counts.external_packages, want.external_packages)
 		testing.expect_value(t, g.counts.edges[.Imports], want.imports_edges)
-		testing.expect_value(t, g.counts.edges[.Calls], 0)
+		testing.expect_value(t, g.counts.edges[.Calls], want.calls_edges)
 		testing.expect_value(t, largest, want.largest_layer)
 		testing.expect_value(t, cycle_edges, 0)
 

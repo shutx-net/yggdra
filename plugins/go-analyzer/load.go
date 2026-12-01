@@ -15,10 +15,16 @@ import (
 // from source, the standard library included. Without it, NeedTypes would make
 // go/packages ask `go list` for export data (-export=true), which builds the
 // dependencies. NeedModule supplies Module.Main, NeedFiles supplies GoFiles and
-// IgnoredFiles. NeedTypesInfo is left out: nothing records calls yet, and it
-// doubles the memory of a large load.
+// IgnoredFiles. NeedTypesInfo supplies TypesInfo (Types, Uses, Selections,
+// Instances), which resolves the callee of each call. It is filled for every
+// package that NeedDeps type-checks from source, the standard library included,
+// so it raises the memory of a large load.
+//
+// load leaves packages.Config.Fset nil, so go/packages gives every package one
+// shared file set. The extraction relies on it: it finds the node of a
+// declaration by its token.Pos, which is unique only within one file set.
 const loadMode = packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps |
-	packages.NeedTypes | packages.NeedSyntax | packages.NeedModule
+	packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax | packages.NeedModule
 
 // load loads every package of the module that cfg names, with the pattern ./...
 // from the module's root. A problem in one package is an error of that package;

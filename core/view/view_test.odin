@@ -4,6 +4,7 @@ import "../graph"
 import "../snapshot"
 import "core:fmt"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 
 // Odin compiles a package's _test.odin files into the package itself, so
@@ -423,8 +424,8 @@ test_clearing_the_selection_resets_everything :: proc(t: ^testing.T) {
 				loc = loc,
 			)
 		}
-		for highlighted, i in s.edge_highlighted {
-			testing.expectf(t, !highlighted, "%s: edge %d is highlighted", what, i, loc = loc)
+		for highlighted, i in s.aggregate_highlighted {
+			testing.expectf(t, !highlighted, "%s: aggregate %d is highlighted", what, i, loc = loc)
 		}
 	}
 	nothing_selected(t, &s, "at the start")
@@ -615,29 +616,33 @@ check_edges :: proc(
 ) {
 	if !testing.expectf(
 		t,
-		len(s.edge_drawn) == len(g.snap.edges) && len(s.edge_highlighted) == len(g.snap.edges),
-		"%s: the edge arrays have %d and %d entries for %d edges",
+		len(s.aggregate_drawn) == len(s.aggregates) &&
+		len(s.aggregate_highlighted) == len(s.aggregates) &&
+		len(s.aggregate_out) == len(s.aggregates),
+		"%s: the flags of the aggregates have %d, %d, and %d entries for %d aggregates",
 		what,
-		len(s.edge_drawn),
-		len(s.edge_highlighted),
-		len(g.snap.edges),
+		len(s.aggregate_drawn),
+		len(s.aggregate_highlighted),
+		len(s.aggregate_out),
+		len(s.aggregates),
 		loc = loc,
 	) {
 		return
 	}
+	drawn_flags, highlighted_flags := edge_drawn(t, s, loc), edge_highlighted(t, s, loc)
 	for edge, e in g.snap.edges {
 		drawn, highlighted := oracle_edge(g, s.selection, s.edge_mode, edge)
 		testing.expectf(
 			t,
-			s.edge_drawn[e] == drawn && s.edge_highlighted[e] == highlighted,
+			drawn_flags[e] == drawn && highlighted_flags[e] == highlighted,
 			"%s, %v: the %v edge %s -> %s is drawn %v and highlighted %v, want %v and %v",
 			what,
 			s.edge_mode,
 			edge.kind,
 			g.snap.nodes[edge.source].id,
 			g.snap.nodes[edge.target].id if edge.target >= 0 else "(none)",
-			s.edge_drawn[e],
-			s.edge_highlighted[e],
+			drawn_flags[e],
+			highlighted_flags[e],
 			drawn,
 			highlighted,
 			loc = loc,
@@ -701,11 +706,11 @@ test_a_new_state_draws_the_edges_between_module_packages :: proc(t: ^testing.T) 
 		testing.expect_value(t, s.edge_mode, Edge_Mode.Module)
 		check_edges(t, &g, &s, rel)
 		drawn := 0
-		for flag in s.edge_drawn {
+		for flag in edge_drawn(t, &s) {
 			drawn += 1 if flag else 0
 		}
 		testing.expectf(t, drawn > 0, "%s: no edge is drawn at the start", rel)
-		for flag in s.edge_highlighted {
+		for flag in edge_highlighted(t, &s) {
 			testing.expectf(t, !flag, "%s: an edge is highlighted without a selection", rel)
 		}
 	}
@@ -740,39 +745,6 @@ test_the_edge_sets_follow_the_edge_mode_and_the_selection :: proc(t: ^testing.T)
 }
 
 @(test)
-test_only_imports_edges_are_drawn_or_highlighted :: proc(t: ^testing.T) {
-	g, ok := load_fixture(t, "valid/all-features.jsonl")
-	if !ok {
-		return
-	}
-	defer graph.destroy(&g)
-	calls := 0
-	for edge in g.snap.edges {
-		calls += 1 if edge.kind == .Calls else 0
-	}
-	testing.expect(t, calls > 0, "the fixture has a calls edge")
-	for mode in Edge_Mode {
-		s := make_state(&g)
-		defer destroy_state(&s)
-		set_edge_mode(&s, mode)
-		for id in ([?]string{"app", "app#Run", "app#Server.Start", "app/sub/dir", "ext"}) {
-			select_node(&s, node_of(t, &g, id))
-			for edge, e in g.snap.edges {
-				if edge.kind == .Calls {
-					testing.expectf(
-						t,
-						!s.edge_drawn[e] && !s.edge_highlighted[e],
-						"%v, %s: a calls edge is drawn or highlighted",
-						mode,
-						id,
-					)
-				}
-			}
-		}
-	}
-}
-
-@(test)
 test_the_edges_of_the_selected_package_basic :: proc(t: ^testing.T) {
 	g, ok := load_fixture(t, "golden/basic.jsonl")
 	if !ok {
@@ -789,16 +761,22 @@ test_the_edges_of_the_selected_package_basic :: proc(t: ^testing.T) {
 	tool_to_app :: app + "/cmd/tool -> " + app
 
 	// Module: the three edges between module packages, with no selection and with one.
-	expect_edge_names(t, &g, s.edge_drawn, {to_util, to_shapes, tool_to_app}, "module, none")
-	expect_edge_names(t, &g, s.edge_highlighted, {}, "module, none, highlighted")
+	expect_edge_names(t, &g, edge_drawn(t, &s), {to_util, to_shapes, tool_to_app}, "module, none")
+	expect_edge_names(t, &g, edge_highlighted(t, &s), {}, "module, none, highlighted")
 	select_node(&s, node_of(t, &g, app + "/shapes"))
-	expect_edge_names(t, &g, s.edge_drawn, {to_util, to_shapes, tool_to_app}, "module, shapes")
-	expect_edge_names(t, &g, s.edge_highlighted, {to_shapes}, "module, shapes, highlighted")
+	expect_edge_names(
+		t,
+		&g,
+		edge_drawn(t, &s),
+		{to_util, to_shapes, tool_to_app},
+		"module, shapes",
+	)
+	expect_edge_names(t, &g, edge_highlighted(t, &s), {to_shapes}, "module, shapes, highlighted")
 	select_node(&s, node_of(t, &g, app))
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{to_util, to_shapes, tool_to_app},
 		"module, app, highlighted",
 	)
@@ -806,14 +784,14 @@ test_the_edges_of_the_selected_package_basic :: proc(t: ^testing.T) {
 	// All: every imports edge is drawn, and the eight edges of the home package are highlighted.
 	set_edge_mode(&s, .All)
 	drawn_count := 0
-	for flag in s.edge_drawn {
+	for flag in edge_drawn(t, &s) {
 		drawn_count += 1 if flag else 0
 	}
 	testing.expect_value(t, drawn_count, 10)
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{
 			to_util,
 			to_shapes,
@@ -830,7 +808,7 @@ test_the_edges_of_the_selected_package_basic :: proc(t: ^testing.T) {
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{to_util, app + "/internal/util -> go:strings"},
 		"all, util, highlighted",
 	)
@@ -839,7 +817,7 @@ test_the_edges_of_the_selected_package_basic :: proc(t: ^testing.T) {
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{to_util, app + "/internal/util -> go:strings"},
 		"all, util#Upper, highlighted",
 	)
@@ -849,22 +827,22 @@ test_the_edges_of_the_selected_package_basic :: proc(t: ^testing.T) {
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_drawn,
+		edge_drawn(t, &s),
 		{to_util, app + "/internal/util -> go:strings"},
 		"selection, util#Upper, drawn",
 	)
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{to_util, app + "/internal/util -> go:strings"},
 		"selection, util#Upper, highlighted",
 	)
 	clear_selection(&s)
-	expect_edge_names(t, &g, s.edge_drawn, {}, "selection, none, drawn")
-	expect_edge_names(t, &g, s.edge_highlighted, {}, "selection, none, highlighted")
+	expect_edge_names(t, &g, edge_drawn(t, &s), {}, "selection, none, drawn")
+	expect_edge_names(t, &g, edge_highlighted(t, &s), {}, "selection, none, highlighted")
 	set_edge_mode(&s, .Module)
-	expect_edge_names(t, &g, s.edge_drawn, {to_util, to_shapes, tool_to_app}, "module again")
+	expect_edge_names(t, &g, edge_drawn(t, &s), {to_util, to_shapes, tool_to_app}, "module again")
 }
 
 @(test)
@@ -884,17 +862,17 @@ test_a_selected_group_draws_the_edges_that_touch_its_packages :: proc(t: ^testin
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_drawn,
+		edge_drawn(t, &s),
 		{app + " -> " + app + "/shapes", app + "/shapes -> go:example.com/dep/sub"},
 		"selection, group shapes, drawn",
 	)
 	// A group has no home package, so nothing is highlighted.
-	expect_edge_names(t, &g, s.edge_highlighted, {}, "selection, group shapes, highlighted")
+	expect_edge_names(t, &g, edge_highlighted(t, &s), {}, "selection, group shapes, highlighted")
 
 	// The external group's packages are the selection: their importers' edges are drawn.
 	select_group(&s, group_of_path(t, &g, ""))
 	drawn_count := 0
-	for flag in s.edge_drawn {
+	for flag in edge_drawn(t, &s) {
 		drawn_count += 1 if flag else 0
 	}
 	// Every imports edge of basic ends in an external package except three.
@@ -1255,6 +1233,177 @@ test_a_press_and_a_release_in_one_frame_and_a_lost_release :: proc(t: ^testing.T
 }
 
 // ---------------------------------------------------------------------------
+// Phase 3, phase 6: a double-click is two clicks close in time and in place.
+
+// One frame of the left button, as the renderer feeds it: pointer_update says whether the release
+// was a click, and double_click_update whether that click was the second of a double-click.
+@(private = "file")
+pointer_frame :: proc(
+	p: ^Pointer,
+	pressed, released: bool,
+	pos: [2]f32,
+	dt: f32,
+) -> (
+	clicked, double: bool,
+) {
+	clicked = pointer_update(p, pressed, released, pos)
+	double = double_click_update(p, clicked, pos, dt)
+	return
+}
+
+// A click `wait` seconds after the frame before it: one idle frame of `wait` seconds, then the
+// press and the release in frames of no time, so that the time between two releases is `wait`.
+@(private = "file")
+click_after :: proc(p: ^Pointer, pos: [2]f32, wait: f32) -> (clicked, double: bool) {
+	pointer_frame(p, false, false, pos, wait)
+	pointer_frame(p, true, false, pos, 0)
+	return pointer_frame(p, false, true, pos, 0)
+}
+
+@(test)
+test_two_clicks_close_in_time_and_in_place_are_a_double_click :: proc(t: ^testing.T) {
+	p: Pointer
+	clicked, double := click_after(&p, {100, 100}, 5)
+	testing.expect(t, clicked, "the first click is a click")
+	testing.expect(t, !double, "the first click is not a double-click")
+	clicked, double = click_after(&p, {100, 100}, 1.0 / 60.0)
+	testing.expect(t, clicked, "the second click is a click")
+	testing.expect(t, double, "the second click, a frame later, is a double-click")
+
+	// A pointer that moved a pixel or two between the clicks is still the same place.
+	q: Pointer
+	click_after(&q, {100, 100}, 5)
+	_, double = click_after(&q, {102, 101}, 0.1)
+	testing.expect(t, double, "two pixels away is a double-click")
+
+	// No click at all is no double-click, however often the frames are fed.
+	r: Pointer
+	for _ in 0 ..< 10 {
+		clicked, double = pointer_frame(&r, false, false, {1, 1}, 1.0 / 60.0)
+		testing.expect(t, !clicked && !double, "an idle frame is no click")
+	}
+}
+
+@(test)
+test_the_second_click_must_come_within_the_double_click_time :: proc(t: ^testing.T) {
+	testing.expect_value(t, DOUBLE_CLICK_SECONDS, 0.4)
+	for entry in ([?]struct {
+			wait:   f32,
+			double: bool,
+		}{{0, true}, {0.1, true}, {0.39, true}, {0.41, false}, {1, false}, {30, false}}) {
+		p: Pointer
+		click_after(&p, {50, 50}, 5)
+		_, double := click_after(&p, {50, 50}, entry.wait)
+		testing.expectf(
+			t,
+			double == entry.double,
+			"a second click %v seconds after the first: double-click %v, want %v",
+			entry.wait,
+			double,
+			entry.double,
+		)
+	}
+
+	// A click that comes too late is the first click of the next pair.
+	p: Pointer
+	click_after(&p, {50, 50}, 5)
+	_, double := click_after(&p, {50, 50}, 2)
+	testing.expect(t, !double, "a click after two seconds is single")
+	_, double = click_after(&p, {50, 50}, 0.2)
+	testing.expect(t, double, "and the click after it is its pair")
+}
+
+@(test)
+test_the_time_is_the_sum_of_the_delta_times_of_the_frames_between_the_clicks :: proc(
+	t: ^testing.T,
+) {
+	// 20 frames of 1/60 s are a third of a second: within the time.
+	p: Pointer
+	click_after(&p, {10, 10}, 5)
+	for _ in 0 ..< 20 {
+		pointer_frame(&p, false, false, {10, 10}, 1.0 / 60.0)
+	}
+	_, double := click_after(&p, {10, 10}, 0)
+	testing.expect(t, double, "20 frames of 1/60 s are within 0.4 s")
+
+	// 30 frames are half a second: beyond it.
+	q: Pointer
+	click_after(&q, {10, 10}, 5)
+	for _ in 0 ..< 30 {
+		pointer_frame(&q, false, false, {10, 10}, 1.0 / 60.0)
+	}
+	_, double = click_after(&q, {10, 10}, 0)
+	testing.expect(t, !double, "30 frames of 1/60 s are beyond 0.4 s")
+
+	// A long session does not lose the time: the clock is not a single-precision sum.
+	r: Pointer
+	for _ in 0 ..< 600_000 {
+		double_click_update(&r, false, {0, 0}, 1.0 / 60.0)
+	}
+	click_after(&r, {10, 10}, 0)
+	_, double = click_after(&r, {10, 10}, 0.1)
+	testing.expect(t, double, "a double-click after 10,000 seconds of frames")
+	_, double = click_after(&r, {10, 10}, 0.5)
+	testing.expect(t, !double, "and a slow one after them is not")
+}
+
+@(test)
+test_the_second_click_must_be_within_the_slop_of_the_first :: proc(t: ^testing.T) {
+	for entry in ([?]struct {
+			at:     [2]f32,
+			double: bool,
+		}{{{100, 100}, true}, {{104, 100}, true}, {{100, 96}, true}, {{105, 100}, false}, {{100, 95}, false}, {{103, 103}, false}, {{300, 300}, false}}) {
+		p: Pointer
+		click_after(&p, {100, 100}, 5)
+		_, double := click_after(&p, entry.at, 0.1)
+		testing.expectf(
+			t,
+			double == entry.double,
+			"a second click at %v after one at (100, 100): double-click %v, want %v",
+			entry.at,
+			double,
+			entry.double,
+		)
+	}
+	// The place that counts is the first click's: a click that is too far away starts a new pair.
+	p: Pointer
+	click_after(&p, {100, 100}, 5)
+	_, double := click_after(&p, {200, 100}, 0.1)
+	testing.expect(t, !double, "a click 100 pixels away is single")
+	_, double = click_after(&p, {200, 100}, 0.1)
+	testing.expect(t, double, "and the one next to it is its pair")
+}
+
+@(test)
+test_a_drag_between_two_clicks_makes_them_two_single_clicks :: proc(t: ^testing.T) {
+	p: Pointer
+	click_after(&p, {100, 100}, 5)
+	// A press, a move of 60 pixels, and a release there: a drag, within the time.
+	pointer_frame(&p, true, false, {100, 100}, 0.01)
+	pointer_frame(&p, false, false, {130, 100}, 0.01)
+	clicked, double := pointer_frame(&p, false, true, {160, 100}, 0.01)
+	testing.expect(t, !clicked, "the drag is no click")
+	testing.expect(t, !double, "and no double-click")
+	_, double = click_after(&p, {100, 100}, 0.05)
+	testing.expect(t, !double, "the click after the drag is single, though it is near the first")
+	_, double = click_after(&p, {100, 100}, 0.05)
+	testing.expect(t, double, "and the next one is its pair")
+}
+
+@(test)
+test_a_third_click_starts_a_new_pair :: proc(t: ^testing.T) {
+	p: Pointer
+	_, double := click_after(&p, {20, 20}, 5)
+	testing.expect(t, !double, "click 1")
+	_, double = click_after(&p, {20, 20}, 0.1)
+	testing.expect(t, double, "click 2 is the double-click")
+	_, double = click_after(&p, {20, 20}, 0.1)
+	testing.expect(t, !double, "click 3 is single: a triple-click is not two double-clicks")
+	_, double = click_after(&p, {20, 20}, 0.1)
+	testing.expect(t, double, "click 4 is the double-click of the pair that click 3 began")
+}
+
+// ---------------------------------------------------------------------------
 // Phase 6, cycle 1: the roles and the highlighted edges within n hops.
 
 // How far a walk of `hops` imports edges from `home` reaches, from graph.neighborhood: the
@@ -1366,11 +1515,13 @@ check_hops_selection :: proc(
 			loc = loc,
 		)
 	}
+	drawn_flags, highlighted_flags, out_flags :=
+		edge_drawn(t, s, loc), edge_highlighted(t, s, loc), edge_out(t, s, loc)
 	for edge, e in g.snap.edges {
 		drawn, highlighted, out := oracle_hops_edge(g, w, home, hops, s.edge_mode, edge)
 		testing.expectf(
 			t,
-			s.edge_drawn[e] == drawn && s.edge_highlighted[e] == highlighted,
+			drawn_flags[e] == drawn && highlighted_flags[e] == highlighted,
 			"%s, %v, %d hops: the %v edge %s -> %s is drawn %v and highlighted %v, want %v and %v",
 			what,
 			s.edge_mode,
@@ -1378,22 +1529,22 @@ check_hops_selection :: proc(
 			edge.kind,
 			g.snap.nodes[edge.source].id,
 			g.snap.nodes[edge.target].id if edge.target >= 0 else "(none)",
-			s.edge_drawn[e],
-			s.edge_highlighted[e],
+			drawn_flags[e],
+			highlighted_flags[e],
 			drawn,
 			highlighted,
 			loc = loc,
 		)
 		testing.expectf(
 			t,
-			!highlighted || s.edge_out[e] == out,
+			!highlighted || out_flags[e] == out,
 			"%s, %v, %d hops: the highlighted edge %s -> %s is on the Out side: %v, want %v",
 			what,
 			s.edge_mode,
 			hops,
 			g.snap.nodes[edge.source].id,
 			g.snap.nodes[edge.target].id if edge.target >= 0 else "(none)",
-			s.edge_out[e],
+			out_flags[e],
 			out,
 			loc = loc,
 		)
@@ -1504,7 +1655,7 @@ test_two_hops_from_the_tool_of_basic_reach_the_packages_behind_basic :: proc(t: 
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{
 			module + "/cmd/tool -> " + module,
 			module + " -> " + module + "/internal/util",
@@ -1515,7 +1666,7 @@ test_two_hops_from_the_tool_of_basic_reach_the_packages_behind_basic :: proc(t: 
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_out,
+		edge_out(t, &s),
 		{
 			module + "/cmd/tool -> " + module,
 			module + " -> " + module + "/internal/util",
@@ -1531,7 +1682,7 @@ test_two_hops_from_the_tool_of_basic_reach_the_packages_behind_basic :: proc(t: 
 	expect_role(t, &s, "go:strings", .Out)
 	// dep/sub is three edges away: tool, basic, shapes, dep/sub.
 	expect_role(t, &s, "go:example.com/dep/sub", .None)
-	highlighted := edge_names(&g, s.edge_highlighted)
+	highlighted := edge_names(&g, edge_highlighted(t, &s))
 	testing.expectf(
 		t,
 		!slice.contains(highlighted, module + "/internal/util -> go:strings"),
@@ -1546,7 +1697,7 @@ test_two_hops_from_the_tool_of_basic_reach_the_packages_behind_basic :: proc(t: 
 	)
 	set_hops(&s, 3)
 	expect_role(t, &s, "go:example.com/dep/sub", .Out)
-	highlighted = edge_names(&g, s.edge_highlighted)
+	highlighted = edge_names(&g, edge_highlighted(t, &s))
 	testing.expectf(
 		t,
 		slice.contains(highlighted, module + "/internal/util -> go:strings") &&
@@ -1564,11 +1715,11 @@ test_two_hops_from_the_tool_of_basic_reach_the_packages_behind_basic :: proc(t: 
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{module + " -> " + module + "/shapes", module + "/cmd/tool -> " + module},
 		"two hops into shapes",
 	)
-	expect_edge_names(t, &g, s.edge_out, {}, "two hops into shapes: none is on the Out side")
+	expect_edge_names(t, &g, edge_out(t, &s), {}, "two hops into shapes: none is on the Out side")
 }
 
 @(test)
@@ -1606,11 +1757,11 @@ test_a_package_in_both_sets_is_in_and_each_edge_has_one_side :: proc(t: ^testing
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{"h -> a", "b -> h", "h -> x", "x -> h", "h -> h"},
 		"1 hop",
 	)
-	expect_edge_names(t, &g, s.edge_out, {"h -> a", "h -> x", "h -> h"}, "1 hop, Out side")
+	expect_edge_names(t, &g, edge_out(t, &s), {"h -> a", "h -> x", "h -> h"}, "1 hop, Out side")
 
 	// Two hops: a, b, and x are reached both ways, so they are In; y is only imported by x.
 	set_hops(&s, 2)
@@ -1622,7 +1773,7 @@ test_a_package_in_both_sets_is_in_and_each_edge_has_one_side :: proc(t: ^testing
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_highlighted,
+		edge_highlighted(t, &s),
 		{"h -> a", "a -> b", "b -> h", "h -> x", "x -> h", "x -> y", "h -> h"},
 		"2 hops",
 	)
@@ -1631,7 +1782,7 @@ test_a_package_in_both_sets_is_in_and_each_edge_has_one_side :: proc(t: ^testing
 	expect_edge_names(
 		t,
 		&g,
-		s.edge_out,
+		edge_out(t, &s),
 		{"h -> a", "h -> x", "x -> y", "h -> h"},
 		"2 hops, Out side",
 	)
@@ -1665,7 +1816,7 @@ test_the_hops_apply_to_the_package_of_a_declaration_and_not_to_a_group :: proc(t
 	// A group has no home: the hops change nothing.
 	select_group(&s, group_of_path(t, &g, "."))
 	testing.expect_value(t, s.home, -1)
-	for flag, e in s.edge_highlighted {
+	for flag, e in edge_highlighted(t, &s) {
 		testing.expectf(t, !flag, "the edge %d is highlighted with a group selected", e)
 	}
 	for role, i in s.node_role {
@@ -1755,4 +1906,1329 @@ test_the_hops_stay_through_a_new_selection_and_a_change_of_the_edge_mode :: proc
 	// Back to one hop: what phase 5 drew.
 	set_hops(&s, 1)
 	check_package_selection(t, &g, &s, node_of(t, &g, module + "/shapes"), -1, .All, "shapes")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, phase 5 cycle 1: the expansion, the shown boxes, and the aggregates
+// that the view holds.
+
+@(test)
+test_a_new_state_shows_the_groups_and_the_packages_and_holds_the_imports_aggregates :: proc(
+	t: ^testing.T,
+) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		s := make_state(&g)
+		defer destroy_state(&s)
+
+		testing.expect_value(t, s.edge_kind, snapshot.Edge_Kind.Imports)
+		boxes := graph.box_count(&g)
+		if !testing.expectf(
+			t,
+			len(s.expanded) == boxes && len(s.shown.visible) == boxes && len(s.shown.rep) == boxes,
+			"%s: the expansion has %d flags, the shown boxes %d and %d, for %d boxes",
+			rel,
+			len(s.expanded),
+			len(s.shown.visible),
+			len(s.shown.rep),
+			boxes,
+		) {
+			continue
+		}
+		// Every directory is expanded, and every package, type, and interface is collapsed: the
+		// groups and the packages are visible and the declarations and the methods are not.
+		for box in 0 ..< boxes {
+			node, is_node := graph.box_node(&g, i32(box))
+			testing.expectf(
+				t,
+				s.expanded[box] == !is_node,
+				"%s: %s is expanded %v, want %v",
+				rel,
+				box_name(&g, i32(box)),
+				s.expanded[box],
+				!is_node,
+			)
+			visible := !is_node || g.snap.nodes[node].kind == .Package
+			testing.expectf(
+				t,
+				box_visible(&s, i32(box)) == visible,
+				"%s: %s is visible %v, want %v",
+				rel,
+				box_name(&g, i32(box)),
+				box_visible(&s, i32(box)),
+				visible,
+			)
+			// A declaration stands behind its package, a method behind its type's package.
+			want := i32(box)
+			if !visible {
+				want = graph.box_of_node(&g, g.package_of[node])
+			}
+			testing.expectf(
+				t,
+				s.shown.rep[box] == want,
+				"%s: %s is shown as the box %d, want %d",
+				rel,
+				box_name(&g, i32(box)),
+				s.shown.rep[box],
+				want,
+			)
+		}
+		testing.expect(t, !box_visible(&s, -1), "the box -1 is visible")
+		testing.expect(t, !box_visible(&s, i32(boxes)), "the box after the last one is visible")
+		testing.expect(t, !box_visible(&s, min(i32)), "the smallest box is visible")
+		testing.expect(t, !box_visible(&s, max(i32)), "the largest box is visible")
+
+		// The aggregates of the kind imports, under this expansion: one for each imports edge,
+		// between the boxes of its packages, with the flags of the aggregates beside them.
+		testing.expect_value(t, len(s.aggregates), g.counts.edges[.Imports])
+		testing.expect_value(t, len(s.aggregate_drawn), len(s.aggregates))
+		testing.expect_value(t, len(s.aggregate_highlighted), len(s.aggregates))
+		testing.expect_value(t, len(s.aggregate_out), len(s.aggregates))
+		for a in s.aggregates {
+			testing.expect_value(t, a.kind, snapshot.Edge_Kind.Imports)
+			if !testing.expect_value(t, len(a.edges), 1) {
+				continue
+			}
+			edge := g.snap.edges[a.edges[0]]
+			testing.expect_value(t, a.source, graph.box_of_node(&g, edge.source))
+			testing.expect_value(t, a.target, graph.box_of_node(&g, edge.target))
+		}
+	}
+}
+
+// What counts as a change of the view: the selection, the edge mode, the hops, the edge kind, and
+// the expansion. The same value again changes nothing.
+@(private = "file")
+version_changed :: proc(
+	t: ^testing.T,
+	s: ^State,
+	version: ^int,
+	what: string,
+	loc := #caller_location,
+) {
+	testing.expectf(t, s.version != version^, "%s did not change the version", what, loc = loc)
+	version^ = s.version
+}
+
+@(private = "file")
+version_kept :: proc(
+	t: ^testing.T,
+	s: ^State,
+	version: ^int,
+	what: string,
+	loc := #caller_location,
+) {
+	testing.expectf(
+		t,
+		s.version == version^,
+		"%s changed the version from %d to %d",
+		what,
+		version^,
+		s.version,
+		loc = loc,
+	)
+}
+
+@(test)
+test_every_change_of_the_view_changes_the_version_and_a_repeat_does_not :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+
+	version := s.version
+	app, run := node_of(t, &g, "app"), node_of(t, &g, "app#Run")
+	app_box, dir_box := graph.box_of_node(&g, app), box_of_path(t, &g, "sub/dir")
+
+	select_node(&s, app)
+	version_changed(t, &s, &version, "selecting a package")
+	select_node(&s, app)
+	version_kept(t, &s, &version, "selecting the same package again")
+	select_node(&s, run)
+	version_changed(t, &s, &version, "selecting a declaration")
+	select_group(&s, 0)
+	version_changed(t, &s, &version, "selecting a group")
+	select_group(&s, 0)
+	version_kept(t, &s, &version, "selecting the same group again")
+	clear_selection(&s)
+	version_changed(t, &s, &version, "clearing the selection")
+	clear_selection(&s)
+	version_kept(t, &s, &version, "clearing a cleared selection")
+	select_node(&s, -1)
+	version_kept(t, &s, &version, "selecting a node that the graph lacks, with nothing selected")
+
+	set_edge_mode(&s, .All)
+	version_changed(t, &s, &version, "the edge mode")
+	set_edge_mode(&s, .All)
+	version_kept(t, &s, &version, "the same edge mode")
+	set_hops(&s, 3)
+	version_changed(t, &s, &version, "the hops")
+	set_hops(&s, 3)
+	version_kept(t, &s, &version, "the same hops")
+	set_hops(&s, 99)
+	version_changed(t, &s, &version, "the hops, clamped")
+	set_hops(&s, 5)
+	version_kept(t, &s, &version, "the clamped hops again")
+	set_edge_kind(&s, .Calls)
+	version_changed(t, &s, &version, "the edge kind")
+	set_edge_kind(&s, .Calls)
+	version_kept(t, &s, &version, "the same edge kind")
+
+	testing.expect(t, set_expanded(&s, dir_box, false), "collapsing an expanded group changes it")
+	version_changed(t, &s, &version, "collapsing a group")
+	testing.expect(t, !set_expanded(&s, dir_box, false), "collapsing a collapsed group changes it")
+	version_kept(t, &s, &version, "collapsing a collapsed group")
+	testing.expect(t, toggle_expanded(&s, dir_box), "a group toggles")
+	version_changed(t, &s, &version, "toggling a group")
+	testing.expect(t, set_expanded(&s, app_box, true), "expanding a collapsed package changes it")
+	version_changed(t, &s, &version, "expanding a package")
+	run_box := graph.box_of_node(&g, run)
+	testing.expect(t, !toggle_expanded(&s, run_box), "a function does not toggle")
+	version_kept(t, &s, &version, "toggling a function")
+	testing.expect(t, !set_expanded(&s, run_box, true), "a function does not expand")
+	version_kept(t, &s, &version, "expanding a function")
+	testing.expect(t, !set_expanded(&s, -1, true), "no box does not expand")
+	testing.expect(t, !toggle_expanded(&s, i32(graph.box_count(&g))), "no box does not toggle")
+	version_kept(t, &s, &version, "expanding and toggling a box that does not exist")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, phase 5 cycle 2: the edge kind, the roles and the highlighted aggregates over the
+// aggregated edges, with the boxes expanded and collapsed. The expected lines are worked out from
+// the edges of valid/all-features.jsonl and golden/calls.jsonl by hand: which box stands for each
+// end, and which aggregate holds each edge.
+
+// The starts of the walks, as the names of their boxes.
+@(private = "file")
+start_lines :: proc(s: ^State) -> []string {
+	lines := make([dynamic]string, context.temp_allocator)
+	for start in s.starts {
+		append(&lines, box_name(s.g, start))
+	}
+	return lines[:]
+}
+
+// The aggregate lines that begin with a text.
+@(private = "file")
+lines_from :: proc(s: ^State, prefix: string) -> []string {
+	lines := make([dynamic]string, context.temp_allocator)
+	for line in aggregate_lines(s) {
+		if strings.has_prefix(line, prefix) {
+			append(&lines, line)
+		}
+	}
+	return lines[:]
+}
+
+@(test)
+test_the_imports_kind_starts_at_the_package_and_the_calls_kind_at_the_node :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_mode(&s, .All)
+
+	// The kind imports. app imports dir and ext, and dir imports ext.
+	testing.expect_value(t, len(s.aggregates), 3)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> app/sub/dir Concrete x1 d..",
+			"app -> ext Concrete x1 d..",
+			"app/sub/dir -> ext Concrete x1 d..",
+		},
+		"imports, nothing selected",
+	)
+	// A hidden declaration: its package stands for it and is the home, and the walks start there.
+	select_node(&s, node_of(t, &g, "app#Run"))
+	expect_lines(t, start_lines(&s), {"app"}, "imports, starts at the package of the declaration")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app=Home", "app#Run=Selected", "app/sub/dir=Out", "ext=Out"},
+		"imports, a declaration of app",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> app/sub/dir Concrete x1 dho",
+			"app -> ext Concrete x1 dho",
+			"app/sub/dir -> ext Concrete x1 d..",
+		},
+		"imports, a declaration of app",
+	)
+
+	// The kind calls. Under the default expansion every declaration is part of its package, so
+	// six calls edges make five aggregates: the call of app to Load and the call of Run to Load
+	// make one, and the two calls of Run inside the package are two, since one is to a method of
+	// an interface.
+	set_edge_kind(&s, .Calls)
+	testing.expect_value(t, s.edge_kind, snapshot.Edge_Kind.Calls)
+	testing.expect_value(t, len(s.aggregates), 5)
+	// The selection is still the declaration, which is hidden, so its package stands for it.
+	expect_lines(t, start_lines(&s), {"app"}, "calls, starts at the box that stands for Run")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app=Home", "app#Run=Selected", "app/sub/dir=Out", "ext=Out"},
+		"calls, a hidden declaration",
+	)
+	// The aggregates of app and of Run are the same ones, since Run is part of app. The calls
+	// inside the package have two ends in one box, and are flagged by the same rules as the rest.
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> (none) Unresolved x1 dho",
+			"app -> app Concrete x1 dho",
+			"app -> app Interface x1 dho",
+			"app -> app/sub/dir Concrete x2 dho",
+			"app -> ext Concrete x1 dho",
+		},
+		"calls, a hidden declaration",
+	)
+
+	// The package itself.
+	select_node(&s, node_of(t, &g, "app"))
+	expect_lines(t, start_lines(&s), {"app"}, "calls, starts at the package")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app=Selected", "app/sub/dir=Out", "ext=Out"},
+		"calls, a package",
+	)
+	// What imports and what calls: the package dir is called by app, and calls nothing.
+	select_node(&s, node_of(t, &g, "app/sub/dir"))
+	expect_lines(t, role_lines(&s), {"app=In", "app/sub/dir=Selected"}, "calls, a package called")
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> (none) Unresolved x1 d..",
+			"app -> app Concrete x1 d..",
+			"app -> app Interface x1 d..",
+			"app -> app/sub/dir Concrete x2 dh.",
+			"app -> ext Concrete x1 d..",
+		},
+		"calls, a package called",
+	)
+
+	// And back to the kind imports: the roles follow the kind that is shown.
+	set_edge_kind(&s, .Imports)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app=In", "app/sub/dir=Selected", "ext=Out"},
+		"imports again, dir",
+	)
+}
+
+@(test)
+test_the_edge_modes_draw_the_aggregates_of_the_calls_kind :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_kind(&s, .Calls)
+
+	// Module draws the aggregates whose boxes are not external, and one without a target by its
+	// source alone: the call of app to ext is not drawn, and the unresolved calls of app are.
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> (none) Unresolved x1 d..",
+			"app -> app Concrete x1 d..",
+			"app -> app Interface x1 d..",
+			"app -> app/sub/dir Concrete x2 d..",
+			"app -> ext Concrete x1 ...",
+		},
+		"module, nothing selected",
+	)
+	set_edge_mode(&s, .All)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> (none) Unresolved x1 d..",
+			"app -> app Concrete x1 d..",
+			"app -> app Interface x1 d..",
+			"app -> app/sub/dir Concrete x2 d..",
+			"app -> ext Concrete x1 d..",
+		},
+		"all, nothing selected",
+	)
+	// Selection draws nothing without a selection.
+	set_edge_mode(&s, .Selection)
+	for line in aggregate_lines(&s) {
+		testing.expectf(
+			t,
+			strings.has_suffix(line, " ..."),
+			"selection, nothing selected: %s",
+			line,
+		)
+	}
+
+	// With the package selected, every aggregate of it is drawn and highlighted on the Out side.
+	select_node(&s, node_of(t, &g, "app"))
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> (none) Unresolved x1 dho",
+			"app -> app Concrete x1 dho",
+			"app -> app Interface x1 dho",
+			"app -> app/sub/dir Concrete x2 dho",
+			"app -> ext Concrete x1 dho",
+		},
+		"selection, app",
+	)
+	set_edge_mode(&s, .Module)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app=Selected", "app/sub/dir=Out"},
+		"module, app: ext is hidden, and has no role",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> (none) Unresolved x1 dho",
+			"app -> app Concrete x1 dho",
+			"app -> app Interface x1 dho",
+			"app -> app/sub/dir Concrete x2 dho",
+			"app -> ext Concrete x1 ...",
+		},
+		"module, app",
+	)
+
+	// The selection of dir: only the aggregate that ends in it is highlighted, on the In side, and
+	// the unresolved calls of app are drawn but not highlighted, since app is not a start.
+	set_edge_mode(&s, .Selection)
+	select_node(&s, node_of(t, &g, "app/sub/dir"))
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> (none) Unresolved x1 ...",
+			"app -> app Concrete x1 ...",
+			"app -> app Interface x1 ...",
+			"app -> app/sub/dir Concrete x2 dh.",
+			"app -> ext Concrete x1 ...",
+		},
+		"selection, dir",
+	)
+	set_edge_mode(&s, .All)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> (none) Unresolved x1 d..",
+			"app -> app Concrete x1 d..",
+			"app -> app Interface x1 d..",
+			"app -> app/sub/dir Concrete x2 dh.",
+			"app -> ext Concrete x1 d..",
+		},
+		"all, dir",
+	)
+}
+
+@(test)
+test_an_expanded_package_shows_its_declarations_as_the_ends_of_aggregates :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_kind(&s, .Calls)
+	set_edge_mode(&s, .All)
+
+	app := box_of_id(t, &g, "app")
+	testing.expect(t, set_expanded(&s, app, true), "app expands")
+	// Run, Server, and Store are visible now, with Start and Get still in their types.
+	Visibility :: struct {
+		id:      string,
+		visible: bool,
+	}
+	for want in ([?]Visibility{{"app#Run", true}, {"app#Server", true}, {"app#Server.Start", false}, {"app#Store", true}, {"app#Store.Get", false}}) {
+		testing.expectf(
+			t,
+			box_visible(&s, box_of_id(t, &g, want.id)) == want.visible,
+			"%s is visible: %v, want %v",
+			want.id,
+			box_visible(&s, box_of_id(t, &g, want.id)),
+			want.visible,
+		)
+	}
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> app/sub/dir Concrete x1 d..",
+			"app#Run -> (none) Unresolved x1 d..",
+			"app#Run -> app#Server Concrete x1 d..",
+			"app#Run -> app#Store Interface x1 d..",
+			"app#Run -> app/sub/dir Concrete x1 d..",
+			"app#Server -> ext Concrete x1 d..",
+		},
+		"app expanded",
+	)
+
+	// A function selected: what it calls, one hop away, in the three classes.
+	select_node(&s, node_of(t, &g, "app#Run"))
+	expect_lines(t, start_lines(&s), {"app#Run"}, "starts at Run")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app#Run=Selected", "app#Server=Out", "app#Store=Out", "app/sub/dir=Out"},
+		"one hop from Run",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> app/sub/dir Concrete x1 d..",
+			"app#Run -> (none) Unresolved x1 dho",
+			"app#Run -> app#Server Concrete x1 dho",
+			"app#Run -> app#Store Interface x1 dho",
+			"app#Run -> app/sub/dir Concrete x1 dho",
+			"app#Server -> ext Concrete x1 d..",
+		},
+		"one hop from Run",
+	)
+	// Two hops reach what the type calls, through the aggregate from the type to ext.
+	set_hops(&s, 2)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app#Run=Selected", "app#Server=Out", "app#Store=Out", "app/sub/dir=Out", "ext=Out"},
+		"two hops from Run",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> app/sub/dir Concrete x1 d..",
+			"app#Run -> (none) Unresolved x1 dho",
+			"app#Run -> app#Server Concrete x1 dho",
+			"app#Run -> app#Store Interface x1 dho",
+			"app#Run -> app/sub/dir Concrete x1 dho",
+			"app#Server -> ext Concrete x1 dho",
+		},
+		"two hops from Run",
+	)
+	// The module mode hides ext: no role, and its aggregate is not drawn, so not highlighted.
+	set_edge_mode(&s, .Module)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app#Run=Selected", "app#Server=Out", "app#Store=Out", "app/sub/dir=Out"},
+		"two hops from Run, module",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> app/sub/dir Concrete x1 d..",
+			"app#Run -> (none) Unresolved x1 dho",
+			"app#Run -> app#Server Concrete x1 dho",
+			"app#Run -> app#Store Interface x1 dho",
+			"app#Run -> app/sub/dir Concrete x1 dho",
+			"app#Server -> ext Concrete x1 ...",
+		},
+		"two hops from Run, module",
+	)
+
+	// The package itself, expanded: it is a start with the declarations that are visible below it,
+	// and what they call is what it calls.
+	set_hops(&s, 1)
+	select_node(&s, node_of(t, &g, "app"))
+	expect_lines(
+		t,
+		start_lines(&s),
+		{"app", "app#Run", "app#Server", "app#Store"},
+		"starts at app and at what is below it",
+	)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{
+			"app=Selected",
+			"app#Run=Selected",
+			"app#Server=Selected",
+			"app#Store=Selected",
+			"app/sub/dir=Out",
+		},
+		"app expanded, selected",
+	)
+	// Collapsed again, the package alone is the start.
+	testing.expect(t, set_expanded(&s, app, false), "app collapses")
+	expect_lines(t, start_lines(&s), {"app"}, "app collapsed, selected")
+	expect_lines(t, role_lines(&s), {"app=Selected", "app/sub/dir=Out"}, "app collapsed, selected")
+}
+
+@(test)
+test_an_expanded_type_is_selected_with_its_methods_and_reaches_their_neighbours :: proc(
+	t: ^testing.T,
+) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_kind(&s, .Calls)
+	set_edge_mode(&s, .All)
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app"), true), "app expands")
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app#Server"), true), "Server expands")
+	testing.expect(t, box_visible(&s, box_of_id(t, &g, "app#Server.Start")), "Start is visible")
+
+	select_node(&s, node_of(t, &g, "app#Server"))
+	expect_lines(
+		t,
+		start_lines(&s),
+		{"app#Server", "app#Server.Start"},
+		"starts at Server and Start",
+	)
+	// Run calls Start, and Start calls ext: one hop each way.
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app#Run=In", "app#Server=Selected", "app#Server.Start=Selected", "ext=Out"},
+		"Server selected",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> app/sub/dir Concrete x1 d..",
+			"app#Run -> (none) Unresolved x1 d..",
+			"app#Run -> app#Server.Start Concrete x1 dh.",
+			"app#Run -> app#Store Interface x1 d..",
+			"app#Run -> app/sub/dir Concrete x1 d..",
+			"app#Server.Start -> ext Concrete x1 dho",
+		},
+		"Server selected",
+	)
+	// The edge mode Selection draws what touches the selection and what stands in for it.
+	set_edge_mode(&s, .Selection)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"app -> app/sub/dir Concrete x1 ...",
+			"app#Run -> (none) Unresolved x1 ...",
+			"app#Run -> app#Server.Start Concrete x1 dh.",
+			"app#Run -> app#Store Interface x1 ...",
+			"app#Run -> app/sub/dir Concrete x1 ...",
+			"app#Server.Start -> ext Concrete x1 dho",
+		},
+		"Server selected, selection mode",
+	)
+
+	// The method alone: the type is not selected, and the method has no children.
+	select_node(&s, node_of(t, &g, "app#Server.Start"))
+	expect_lines(t, start_lines(&s), {"app#Server.Start"}, "starts at Start")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"app#Run=In", "app#Server.Start=Selected", "ext=Out"},
+		"Start selected",
+	)
+}
+
+@(test)
+test_a_collapsed_group_is_a_box_with_its_own_neighbours :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_mode(&s, .All)
+
+	// The directory sub/dir holds the package dir. Collapsed, it takes the package's place: app
+	// imports it, and it imports ext.
+	dir_group := box_of_path(t, &g, "sub/dir")
+	testing.expect(t, set_expanded(&s, dir_group, false), "sub/dir collapses")
+	testing.expect(t, !box_visible(&s, box_of_id(t, &g, "app/sub/dir")), "dir is hidden")
+	testing.expect(t, box_visible(&s, dir_group), "the group is visible")
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"group \"sub/dir\" -> ext Concrete x1 d..",
+			"app -> group \"sub/dir\" Concrete x1 d..",
+			"app -> ext Concrete x1 d..",
+		},
+		"sub/dir collapsed, nothing selected",
+	)
+
+	select_group(&s, group_of_path(t, &g, "sub/dir"))
+	expect_lines(t, start_lines(&s), {"group \"sub/dir\""}, "a collapsed group is its own start")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"group \"sub/dir\"=Selected", "app=In", "ext=Out"},
+		"a collapsed group selected",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"group \"sub/dir\" -> ext Concrete x1 dho",
+			"app -> group \"sub/dir\" Concrete x1 dh.",
+			"app -> ext Concrete x1 d..",
+		},
+		"a collapsed group selected",
+	)
+	// Module hides ext, and Selection draws what touches the group.
+	set_edge_mode(&s, .Module)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"group \"sub/dir\"=Selected", "app=In"},
+		"a collapsed group selected, module",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"group \"sub/dir\" -> ext Concrete x1 ...",
+			"app -> group \"sub/dir\" Concrete x1 dh.",
+			"app -> ext Concrete x1 ...",
+		},
+		"a collapsed group selected, module",
+	)
+	set_edge_mode(&s, .Selection)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{
+			"group \"sub/dir\" -> ext Concrete x1 dho",
+			"app -> group \"sub/dir\" Concrete x1 dh.",
+			"app -> ext Concrete x1 ...",
+		},
+		"a collapsed group selected, selection",
+	)
+
+	// A declaration of the package inside it: the package is hidden, so the group stands for it,
+	// and the declaration itself is Selected although it has no box to show.
+	set_edge_mode(&s, .All)
+	select_node(&s, node_of(t, &g, "app/sub/dir#Load"))
+	expect_lines(t, start_lines(&s), {"group \"sub/dir\""}, "the group stands for Load")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"group \"sub/dir\"=Home", "app=In", "app/sub/dir#Load=Selected", "ext=Out"},
+		"Load selected, its group collapsed",
+	)
+
+	// The group expanded again is an ordinary selection of a group: it and the boxes below it are
+	// Selected, and it has no neighbours.
+	select_group(&s, group_of_path(t, &g, "sub/dir"))
+	testing.expect(t, set_expanded(&s, dir_group, true), "sub/dir expands")
+	expect_lines(t, start_lines(&s), {}, "an expanded group has no start")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"group \"sub/dir\"=Selected", "app/sub/dir=Selected"},
+		"an expanded group selected",
+	)
+	for flag, i in s.aggregate_highlighted {
+		testing.expectf(t, !flag, "the aggregate %d is highlighted by an expanded group", i)
+	}
+}
+
+@(test)
+test_a_collapsed_root_group_holds_the_edges_between_what_it_holds_as_one_aggregate :: proc(
+	t: ^testing.T,
+) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_mode(&s, .All)
+
+	root := box_of_path(t, &g, ".")
+	testing.expect(t, set_expanded(&s, root, false), "the root group collapses")
+	// What lies below it is hidden, and the external packages are not below it.
+	testing.expect(t, !box_visible(&s, box_of_id(t, &g, "app")), "app is hidden")
+	testing.expect(t, !box_visible(&s, box_of_path(t, &g, "sub/dir")), "sub/dir is hidden")
+	testing.expect(t, box_visible(&s, box_of_id(t, &g, "ext")), "ext is visible")
+	// app imports dir: that is inside the group. app and dir both import ext: one aggregate of
+	// two edges.
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{"group \".\" -> group \".\" Concrete x1 d..", "group \".\" -> ext Concrete x2 d.."},
+		"the root group collapsed",
+	)
+	select_group(&s, group_of_path(t, &g, "."))
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"group \".\"=Selected", "ext=Out"},
+		"the root group collapsed, selected",
+	)
+	expect_lines(
+		t,
+		aggregate_lines(&s),
+		{"group \".\" -> group \".\" Concrete x1 dho", "group \".\" -> ext Concrete x2 dho"},
+		"the root group collapsed, selected",
+	)
+	// What lies inside it, and its directory below, is selected through it.
+	select_group(&s, group_of_path(t, &g, "sub/dir"))
+	expect_lines(t, start_lines(&s), {"group \".\""}, "the root group stands for sub/dir")
+	expect_lines(
+		t,
+		role_lines(&s),
+		{"group \".\"=Home", "group \"sub/dir\"=Selected", "ext=Out"},
+		"sub/dir selected, its root group collapsed",
+	)
+}
+
+@(test)
+test_the_classes_of_the_calls_of_a_function_stay_apart_in_the_aggregates :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_kind(&s, .Calls)
+	set_edge_mode(&s, .All)
+
+	module :: "go:example.com/calls"
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, module), true), "the package expands")
+	// ExternalCalls calls four external packages, io through two methods of its interfaces.
+	select_node(&s, node_of(t, &g, module + "#ExternalCalls"))
+	expect_lines(
+		t,
+		lines_from(&s, module + "#ExternalCalls ->"),
+		{
+			module + "#ExternalCalls -> go:example.com/dep Concrete x1 dho",
+			module + "#ExternalCalls -> go:fmt Concrete x1 dho",
+			module + "#ExternalCalls -> go:io Interface x2 dho",
+			module + "#ExternalCalls -> go:strings Concrete x1 dho",
+		},
+		"ExternalCalls",
+	)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{
+			module + "#ExternalCalls=Selected",
+			"go:example.com/dep=Out",
+			"go:fmt=Out",
+			"go:io=Out",
+			"go:strings=Out",
+		},
+		"ExternalCalls",
+	)
+	// Mixed calls its own package's neighbour twice, one of them through an interface, and has
+	// calls that no code is known for.
+	select_node(&s, node_of(t, &g, module + "#Mixed"))
+	expect_lines(
+		t,
+		lines_from(&s, module + "#Mixed ->"),
+		{
+			module + "#Mixed -> (none) Unresolved x1 dho",
+			module + "#Mixed -> " + module + "/other Concrete x1 dho",
+			module + "#Mixed -> " + module + "/other Interface x1 dho",
+		},
+		"Mixed",
+	)
+	set_edge_mode(&s, .Module)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{module + "#Mixed=Selected", module + "/other=Out"},
+		"Mixed, module",
+	)
+	// Who calls Target, one hop and two: four functions, and nothing calls those.
+	select_node(&s, node_of(t, &g, module + "#Target"))
+	expect_lines(
+		t,
+		role_lines(&s),
+		{
+			module + "#ConcreteCalls=In",
+			module + "#DeferAndGo=In",
+			module + "#Literals=In",
+			module + "#Target=Selected",
+			module + "#init@calls.go=In",
+		},
+		"Target",
+	)
+	set_hops(&s, 2)
+	expect_lines(
+		t,
+		role_lines(&s),
+		{
+			module + "#ConcreteCalls=In",
+			module + "#DeferAndGo=In",
+			module + "#Literals=In",
+			module + "#Target=Selected",
+			module + "#init@calls.go=In",
+		},
+		"Target, two hops",
+	)
+}
+
+@(private = "file")
+expect_frame :: proc(
+	t: ^testing.T,
+	s: ^State,
+	want_nodes, want_groups: []i32,
+	what: string,
+	loc := #caller_location,
+) {
+	nodes, groups := frame_targets(s)
+	defer free_targets(nodes, groups)
+	testing.expectf(
+		t,
+		slice.equal(nodes, want_nodes) && slice.equal(groups, want_groups),
+		"%s: frame_targets gives the nodes %v and the groups %v, want %v and %v",
+		what,
+		nodes,
+		groups,
+		want_nodes,
+		want_groups,
+		loc = loc,
+	)
+}
+
+@(test)
+test_the_camera_frames_the_starts_and_the_boxes_with_a_role_of_the_shown_kind :: proc(
+	t: ^testing.T,
+) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_mode(&s, .All)
+
+	// The nodes of valid/all-features.jsonl: app 0, app#Run 1, app#Server 2, app#Server.Start 3,
+	// app#Store 4, app#Store.Get 5, app/sub/dir 6, its declarations 7 to 11, ext 12.
+	// The kind imports: a declaration is framed as its package, as in Phase 2.
+	select_node(&s, node_of(t, &g, "app#Run"))
+	expect_frame(t, &s, {0}, {}, "imports, a declaration")
+	select_node(&s, node_of(t, &g, "app"))
+	expect_frame(t, &s, {0, 6, 12}, {}, "imports, a package")
+
+	// The kind calls: the start and everything that has a role, for a declaration as well. Run is
+	// hidden, so app stands for it, and Run itself is not a box to frame.
+	set_edge_kind(&s, .Calls)
+	expect_frame(t, &s, {0, 6, 12}, {}, "calls, a package")
+	select_node(&s, node_of(t, &g, "app#Run"))
+	expect_frame(t, &s, {0, 6, 12}, {}, "calls, a hidden declaration")
+	set_edge_mode(&s, .Module)
+	expect_frame(t, &s, {0, 6}, {}, "calls, a hidden declaration, module")
+	set_edge_mode(&s, .All)
+
+	// An expanded type, with its method: both start the walks, and Run calls the method.
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app"), true), "app expands")
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app#Server"), true), "Server expands")
+	select_node(&s, node_of(t, &g, "app#Server"))
+	expect_frame(t, &s, {1, 2, 3, 12}, {}, "calls, an expanded type")
+	select_node(&s, node_of(t, &g, "app#Run"))
+	expect_frame(
+		t,
+		&s,
+		{1, 3, 4, 6},
+		{},
+		"calls, a function: the boxes that it calls, Start itself",
+	)
+	set_edge_kind(&s, .Imports)
+	expect_frame(t, &s, {0}, {}, "imports, a visible declaration is framed as its package")
+	set_edge_kind(&s, .Calls)
+
+	// A collapsed group is framed with its neighbours, in either kind.
+	testing.expect(t, set_expanded(&s, box_of_path(t, &g, "sub/dir"), false), "sub/dir collapses")
+	select_group(&s, group_of_path(t, &g, "sub/dir"))
+	expect_frame(t, &s, {0, 1}, {1}, "calls, a collapsed group, called by app and by Run")
+	set_edge_kind(&s, .Imports)
+	expect_frame(t, &s, {0, 12}, {1}, "imports, a collapsed group")
+	// A declaration that lies in it is framed as the group that stands for its package.
+	select_node(&s, node_of(t, &g, "app/sub/dir#Load"))
+	expect_frame(t, &s, {}, {1}, "imports, a declaration in a collapsed group")
+	// The group expanded: it alone, as in Phase 2.
+	select_group(&s, group_of_path(t, &g, "sub/dir"))
+	testing.expect(t, set_expanded(&s, box_of_path(t, &g, "sub/dir"), true), "sub/dir expands")
+	expect_frame(t, &s, {}, {1}, "an expanded group")
+	set_edge_kind(&s, .Calls)
+	expect_frame(t, &s, {}, {1}, "an expanded group, calls")
+}
+
+@(test)
+test_reveal_expands_what_holds_a_node_or_a_group_and_nothing_else :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+
+	start := box_of_id(t, &g, "app#Server.Start")
+	testing.expect(t, !box_visible(&s, start), "a method is hidden at the start")
+	testing.expect(t, reveal(&s, node_of(t, &g, "app#Server.Start")), "revealing a method changes")
+	// Its type and its package are expanded, and it is visible. Its siblings are visible too.
+	testing.expect(t, s.expanded[box_of_id(t, &g, "app#Server")], "the type is expanded")
+	testing.expect(t, s.expanded[box_of_id(t, &g, "app")], "the package is expanded")
+	testing.expect(t, box_visible(&s, start), "the method is visible")
+	testing.expect(t, box_visible(&s, box_of_id(t, &g, "app#Run")), "a sibling of the type shows")
+	testing.expect(
+		t,
+		!box_visible(&s, box_of_id(t, &g, "app#Store.Get")),
+		"the other type stays closed",
+	)
+	testing.expect(t, !s.expanded[box_of_id(t, &g, "app#Store")], "another type is not expanded")
+	version := s.version
+	testing.expect(
+		t,
+		!reveal(&s, node_of(t, &g, "app#Server.Start")),
+		"revealing again changes nothing",
+	)
+	testing.expect_value(t, s.version, version)
+
+	// A package, which is visible already, needs nothing; a node that is not there neither.
+	testing.expect(t, !reveal(&s, node_of(t, &g, "app")), "a visible package needs nothing")
+	testing.expect(t, !reveal(&s, -1), "no node")
+	testing.expect(t, !reveal(&s, i32(len(g.snap.nodes))), "a node after the last")
+	testing.expect(t, !reveal_group(&s, -1), "no group")
+	testing.expect(t, !reveal_group(&s, i32(len(g.groups))), "a group after the last")
+
+	// The directories above are expanded too: collapse the root group, and reveal what is in it.
+	root := box_of_path(t, &g, ".")
+	testing.expect(t, set_expanded(&s, root, false), "the root group collapses")
+	testing.expect(t, !box_visible(&s, start), "the method is hidden again")
+	testing.expect(t, reveal(&s, node_of(t, &g, "app#Server.Start")), "revealing changes")
+	testing.expect(t, s.expanded[root], "the root group is expanded")
+	testing.expect(t, box_visible(&s, start), "the method is visible again")
+
+	// A group: the groups above it, and not itself.
+	dir_group := box_of_path(t, &g, "sub/dir")
+	testing.expect(t, set_expanded(&s, dir_group, false), "sub/dir collapses")
+	testing.expect(t, set_expanded(&s, root, false), "the root group collapses again")
+	testing.expect(
+		t,
+		reveal_group(&s, group_of_path(t, &g, "sub/dir")),
+		"revealing a group changes",
+	)
+	testing.expect(t, s.expanded[root], "the root group is expanded")
+	testing.expect(t, !s.expanded[dir_group], "the group itself is as it was")
+	testing.expect(t, box_visible(&s, dir_group), "the group is visible")
+	testing.expect(t, !reveal_group(&s, group_of_path(t, &g, ".")), "a root group needs nothing")
+}
+
+@(test)
+test_a_selection_from_a_list_is_revealed_before_it_is_framed :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_kind(&s, .Calls)
+	set_edge_mode(&s, .All)
+
+	// Run is hidden in its collapsed package. Selected from a list, it has its own box at once, so
+	// the frame is of Run and the boxes that it calls (Start stands in its collapsed type Server,
+	// Get in Store), not of app and app's neighbours, which select_node alone gives.
+	run := node_of(t, &g, "app#Run")
+	testing.expect(t, !box_visible(&s, box_of_id(t, &g, "app#Run")), "Run is hidden at the start")
+	select_revealed(&s, {.Node, run})
+	testing.expect_value(t, s.selection, Selection{.Node, run})
+	testing.expect(t, s.expanded[box_of_id(t, &g, "app")], "the package of Run is expanded")
+	testing.expect(t, box_visible(&s, box_of_id(t, &g, "app#Run")), "Run is visible")
+	expect_frame(t, &s, {1, 2, 4, 6}, {}, "Run, revealed")
+
+	// A group in a collapsed root group: the root opens, and the group, which is expanded, is
+	// framed alone.
+	root := box_of_path(t, &g, ".")
+	testing.expect(t, set_expanded(&s, root, false), "the root group collapses")
+	dir := group_of_path(t, &g, "sub/dir")
+	select_revealed(&s, {.Group, dir})
+	testing.expect_value(t, s.selection, Selection{.Group, dir})
+	testing.expect(t, s.expanded[root], "the root group is expanded")
+	testing.expect(t, box_visible(&s, box_of_path(t, &g, "sub/dir")), "the group is visible")
+	expect_frame(t, &s, {}, {dir}, "a group, revealed")
+
+	// Nothing to select clears the selection and expands nothing.
+	version := s.structure_version
+	select_revealed(&s, {.None, -1})
+	testing.expect_value(t, s.selection, Selection{.None, -1})
+	testing.expect_value(t, s.structure_version, version)
+}
+
+// ---------------------------------------------------------------------------
+// The walks over the aggregates, checked on every fixture, every kind, every edge mode, three
+// expansions, and every selection against a second way to find the neighbours: a relaxation over
+// the aggregates, one hop at a time.
+
+// The distance of every box from the starts, going one way: -1 where the walk does not reach, and
+// 0 at a start. Only aggregates between two different boxes lead anywhere.
+@(private = "file")
+oracle_box_distances :: proc(s: ^State, out: bool) -> []i32 {
+	n := graph.box_count(s.g)
+	distance := make([]i32, n, context.temp_allocator)
+	slice.fill(distance, -1)
+	for start in s.starts {
+		distance[start] = 0
+	}
+	for round in 1 ..= int(s.hops) {
+		reached := make([dynamic]i32, context.temp_allocator)
+		for a in s.aggregates {
+			if a.target < 0 || a.source == a.target {
+				continue
+			}
+			from, to := a.source, a.target
+			if !out {
+				from, to = to, from
+			}
+			if distance[from] == i32(round - 1) && distance[to] < 0 {
+				append(&reached, to)
+			}
+		}
+		for box in reached {
+			distance[box] = i32(round)
+		}
+	}
+	return distance
+}
+
+@(private = "file")
+check_walk :: proc(t: ^testing.T, s: ^State, what: string, loc := #caller_location) {
+	g := s.g
+	boxes := graph.box_count(g)
+	out_distance, in_distance := oracle_box_distances(s, true), oracle_box_distances(s, false)
+	selected := s.selection.kind != .None
+
+	if !testing.expectf(
+		t,
+		len(s.aggregate_drawn) == len(s.aggregates) &&
+		len(s.aggregate_highlighted) == len(s.aggregates) &&
+		len(s.aggregate_out) == len(s.aggregates),
+		"%s: the flags do not match the aggregates",
+		what,
+		loc = loc,
+	) {
+		return
+	}
+	for start in s.starts {
+		testing.expectf(
+			t,
+			box_visible(s, start),
+			"%s: the start %s is not visible",
+			what,
+			box_name(g, start),
+			loc = loc,
+		)
+	}
+	for box in 0 ..< boxes {
+		role := role_of(s, i32(box))
+		want := Role.None
+		if !slice.contains(s.starts[:], i32(box)) {
+			switch {
+			case in_distance[box] >= 0 && neighbour_shown(s, i32(box)):
+				want = .In
+			case out_distance[box] >= 0 && neighbour_shown(s, i32(box)):
+				want = .Out
+			}
+		}
+		if want != .None || role == .Out || role == .In {
+			testing.expectf(
+				t,
+				role == want,
+				"%s: the role of %s is %v, want %v",
+				what,
+				box_name(g, i32(box)),
+				role,
+				want,
+				loc = loc,
+			)
+		}
+		if role != .None {
+			testing.expectf(
+				t,
+				selected,
+				"%s: %s has the role %v with no selection",
+				what,
+				box_name(g, i32(box)),
+				role,
+				loc = loc,
+			)
+		}
+	}
+	for a, i in s.aggregates {
+		has_target := a.target >= 0
+		drawn := false
+		switch s.edge_mode {
+		case .Module:
+			drawn = !box_external(s, a.source) && (!has_target || !box_external(s, a.target))
+		case .All:
+			drawn = true
+		case .Selection:
+			drawn =
+				is_selection(role_of(s, a.source)) ||
+				(has_target && is_selection(role_of(s, a.target)))
+		}
+		highlighted, out := false, false
+		if drawn && len(s.starts) > 0 {
+			if has_target {
+				out_side := out_distance[a.source] >= 0 && out_distance[a.source] < s.hops
+				in_side := in_distance[a.target] >= 0 && in_distance[a.target] < s.hops
+				highlighted = out_side || in_side
+				out = out_side && (out_distance[a.source] == 0 || !in_side)
+			} else {
+				highlighted = out_distance[a.source] == 0
+				out = highlighted
+			}
+		}
+		if s.aggregate_drawn[i] != drawn ||
+		   s.aggregate_highlighted[i] != highlighted ||
+		   s.aggregate_out[i] != out {
+			testing.expectf(
+				t,
+				false,
+				"%s: the aggregate %d (%s) is drawn %v, highlighted %v, out %v, want %v, %v, %v",
+				what,
+				i,
+				aggregate_lines(s)[i],
+				s.aggregate_drawn[i],
+				s.aggregate_highlighted[i],
+				s.aggregate_out[i],
+				drawn,
+				highlighted,
+				out,
+				loc = loc,
+			)
+		}
+		testing.expectf(
+			t,
+			(!s.aggregate_out[i] || s.aggregate_highlighted[i]) &&
+			(!s.aggregate_highlighted[i] || s.aggregate_drawn[i]),
+			"%s: the aggregate %d is out without being highlighted, or highlighted without being drawn",
+			what,
+			i,
+			loc = loc,
+		)
+	}
+}
+
+@(test)
+test_the_roles_and_flags_over_the_aggregates_agree_with_a_walk_of_their_own_everywhere :: proc(
+	t: ^testing.T,
+) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		s := make_state(&g)
+		defer destroy_state(&s)
+		// The expansions: the one of the start, everything expanded, and only the root groups.
+		for expansion in 0 ..< 3 {
+			for box in 0 ..< graph.box_count(&g) {
+				switch expansion {
+				case 0:
+					set_expanded(&s, i32(box), box < len(g.groups))
+				case 1:
+					set_expanded(&s, i32(box), true)
+				case 2:
+					set_expanded(&s, i32(box), false)
+				}
+			}
+			for kind in snapshot.Edge_Kind {
+				set_edge_kind(&s, kind)
+				for mode in Edge_Mode {
+					set_edge_mode(&s, mode)
+					for hops in ([?]i32{1, 2}) {
+						set_hops(&s, hops)
+						what := fmt.tprintf(
+							"%s, expansion %d, %v, %v, %d hops",
+							rel,
+							expansion,
+							kind,
+							mode,
+							hops,
+						)
+						check_walk(t, &s, what)
+						for node in 0 ..< len(g.snap.nodes) {
+							select_node(&s, i32(node))
+							check_walk(t, &s, fmt.tprintf("%s, %s", what, g.snap.nodes[node].id))
+							testing.expectf(
+								t,
+								s.node_role[node] == .Selected,
+								"%s: the selected node %s has the role %v",
+								what,
+								g.snap.nodes[node].id,
+								s.node_role[node],
+							)
+						}
+						for group in 0 ..< len(g.groups) {
+							select_group(&s, i32(group))
+							check_walk(
+								t,
+								&s,
+								fmt.tprintf("%s, group %s", what, g.groups[group].path),
+							)
+							testing.expectf(
+								t,
+								s.group_role[group] == .Selected,
+								"%s: the selected group %s has the role %v",
+								what,
+								g.groups[group].path,
+								s.group_role[group],
+							)
+						}
+						clear_selection(&s)
+						check_walk(t, &s, what)
+						free_all(context.temp_allocator)
+					}
+				}
+			}
+		}
+	}
 }

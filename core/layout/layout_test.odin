@@ -37,6 +37,7 @@ FIXTURE_FILES :: [?]string {
 	"golden/basic.jsonl",
 	"golden/basic-windows.jsonl",
 	"golden/broken.jsonl",
+	"golden/calls.jsonl",
 	"golden/vendored.jsonl",
 	"valid/all-features.jsonl",
 	"valid/contract-example.jsonl",
@@ -78,15 +79,26 @@ load_fixture :: proc(
 // The oracles: what the layout rules say, computed from the graph in another
 // way than the layout computes it.
 
-// What a package weighs: 1 plus the number of its descendants, its declarations
-// and their methods.
+// What a package weighs: a package of the module 1 plus the number of its
+// descendants, its declarations and their methods; an external package 1,
+// whatever it contains.
 @(private = "file")
 package_weight :: proc(g: ^graph.Graph, p: i32) -> f64 {
 	w := 1.0
+	if g.snap.nodes[p].external {
+		return w
+	}
 	for decl in g.children[p] {
 		w += 1 + f64(len(g.children[decl]))
 	}
 	return w
+}
+
+// What a type, an interface, a function, or a method weighs inside its
+// container: 1 plus the number of its methods.
+@(private = "file")
+declaration_weight :: proc(g: ^graph.Graph, node: i32) -> f64 {
+	return 1 + f64(len(g.children[node]))
 }
 
 // What each group weighs: the sum of its members' weights. Each package adds
@@ -223,8 +235,9 @@ check_lengths :: proc(t: ^testing.T, g: ^graph.Graph, l: ^Layout) -> bool {
 }
 
 // Checks the containment of the layout of `g`: the root groups lie in the root
-// square, and every group holds its child groups and its packages in its inner
-// rectangle, side by side, one level deeper than itself. With `check_areas`
+// square, every group holds its child groups and its packages in its inner
+// rectangle, side by side, one level deeper than itself, and every package and
+// every type and interface holds its children the same way. With `check_areas`
 // the areas are in proportion to the weights, but only where the cells are
 // large enough that the gap between neighbours does not matter.
 @(private = "file")
@@ -277,6 +290,32 @@ check_containers :: proc(
 		x0, y0, x1, y1 := inner_rect(l.groups[gi], int(l.group_depth[gi]))
 		check_siblings(t, boxes[:], weights[:], {x0, y0, x1, y1}, check_areas, group.path)
 	}
+
+	// Each package holds its declarations, and each type and interface its
+	// methods, one level deeper than itself.
+	for node, i in g.snap.nodes {
+		children := g.children[i]
+		if len(children) == 0 {
+			continue
+		}
+		boxes := make([dynamic]Box, 0, len(children), context.temp_allocator)
+		weights := make([dynamic]f64, 0, len(children), context.temp_allocator)
+		for child in children {
+			append(&boxes, l.nodes[child])
+			append(&weights, declaration_weight(g, child))
+			testing.expectf(
+				t,
+				l.node_depth[child] == l.node_depth[i] + 1,
+				"%s: the depth of %s is %d, want %d",
+				what,
+				g.snap.nodes[child].id,
+				l.node_depth[child],
+				l.node_depth[i] + 1,
+			)
+		}
+		x0, y0, x1, y1 := inner_rect(l.nodes[i], int(l.node_depth[i]))
+		check_siblings(t, boxes[:], weights[:], {x0, y0, x1, y1}, check_areas, node.id)
+	}
 }
 
 // The invariants of the plane layout of `g`: x and y of every box, whatever
@@ -294,32 +333,15 @@ check_plane :: proc(
 		return false
 	}
 
-	// Packages have boxes, and nothing else does.
+	// Every node has a box, a real one: with a positive size in x, y, and z.
 	for node, i in g.snap.nodes {
-		is_package := node.kind == .Package
-		testing.expectf(
+		testing.expectf(t, has_box(g, i32(i)), "%s: has_box(%s) is not true", what, node.id)
+		if !testing.expectf(
 			t,
-			has_box(g, i32(i)) == is_package,
-			"%s: has_box(%s) is not %v",
+			box_ok(l.nodes[i]),
+			"%s: %v %s has an empty or inverted box",
 			what,
-			node.id,
-			is_package,
-		)
-		if is_package {
-			if !testing.expectf(
-				t,
-				box_ok(l.nodes[i]),
-				"%s: package %s has an empty or inverted box",
-				what,
-				node.id,
-			) {
-				return false
-			}
-		} else if !testing.expectf(
-			t,
-			l.nodes[i] == Box{},
-			"%s: %s is not a package and has a box",
-			what,
+			node.kind,
 			node.id,
 		) {
 			return false
@@ -407,7 +429,7 @@ test_inner_rect_follows_the_padding_rules :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_has_box_is_true_for_packages_only :: proc(t: ^testing.T) {
+test_has_box_is_true_for_every_node :: proc(t: ^testing.T) {
 	g, ok := load_fixture(t, "valid/all-features.jsonl")
 	if !ok {
 		return
@@ -416,20 +438,20 @@ test_has_box_is_true_for_packages_only :: proc(t: ^testing.T) {
 
 	packages := 0
 	for node, i in g.snap.nodes {
-		want := node.kind == .Package
-		testing.expectf(t, has_box(&g, i32(i)) == want, "has_box(%s) is not %v", node.id, want)
-		if want {
+		testing.expectf(t, has_box(&g, i32(i)), "has_box(%s) is not true", node.id)
+		if node.kind == .Package {
 			packages += 1
 		}
 	}
 	// app, app/sub/dir, and ext: the fixture also has types, interfaces,
-	// functions, and methods.
+	// functions, and methods, and they have boxes too.
 	testing.expect_value(t, packages, 3)
 	testing.expect(t, len(g.snap.nodes) > packages, "the fixture has nodes that are not packages")
 
 	// A number that is no node has no box.
 	testing.expect(t, !has_box(&g, -1), "has_box(-1)")
 	testing.expect(t, !has_box(&g, i32(len(g.snap.nodes))), "has_box(len(nodes))")
+	testing.expect(t, !has_box(&g, max(i32)), "has_box(max(i32))")
 }
 
 @(test)
@@ -544,20 +566,29 @@ test_the_plane_layout_of_a_nested_stream :: proc(t: ^testing.T) {
 			want.depth,
 		)
 	}
-	Package_Depth :: struct {
+	// The depth of a node is that of its group plus 1 for a package, plus 2 for a
+	// type, an interface, or a function, and plus 3 for a method.
+	Node_Depth :: struct {
 		id:    string,
 		depth: i32,
 	}
-	packages := []Package_Depth {
+	nodes := []Node_Depth {
 		{"app", 1},
+		{"app#Run", 2},
+		{"app#Server", 2},
+		{"app#Server.Start", 3},
 		{"app/cmd/other", 3},
 		{"app/cmd/tool", 3},
+		{"app/cmd/tool#main", 4},
 		{"app/deep/x/y", 2},
 		{"app/internal/store", 2},
+		{"app/internal/store#Open", 3},
+		{"app/internal/store#Store", 3},
+		{"app/internal/store#Store.Get", 4},
 		{"ext/a", 1},
 		{"ext/b", 1},
 	}
-	for want in packages {
+	for want in nodes {
 		n := node_index(t, &g, want.id)
 		if n < 0 {
 			continue
@@ -565,7 +596,7 @@ test_the_plane_layout_of_a_nested_stream :: proc(t: ^testing.T) {
 		testing.expectf(
 			t,
 			l.node_depth[n] == want.depth,
-			"the depth of package %q is %d, want %d",
+			"the depth of %q is %d, want %d",
 			want.id,
 			l.node_depth[n],
 			want.depth,
@@ -733,6 +764,206 @@ test_a_package_weighs_one_plus_its_descendants :: proc(t: ^testing.T) {
 	)
 }
 
+// A package whose declarations have the weights 3, 1, and 1, and whose IDs
+// order the other way: the heavy type has the largest ID, so that the weight,
+// and not the ID, decides who comes first, and the two functions of weight 1
+// are ordered by their IDs.
+//
+//	p        the only package, so its box is the module root group's whole inner rectangle
+//	  p#Z    a type with two methods: weight 3
+//	    p#Z.M1, p#Z.M2   two methods of weight 1 each
+//	  p#A, p#B   two functions of weight 1 each
+@(private = "file")
+declarations_stream :: proc() -> (s: Stream) {
+	add_package(&s, "p", ".")
+	add_decl(&s, "p#B", "B", "function", "p")
+	add_decl(&s, "p#Z", "Z", "type", "p")
+	add_decl(&s, "p#A", "A", "function", "p")
+	add_decl(&s, "p#Z.M2", "M2", "method", "p#Z")
+	add_decl(&s, "p#Z.M1", "M1", "method", "p#Z")
+	return
+}
+
+// A package's declarations are weighed by 1 plus their methods and ordered
+// like any other items: heavier first, then by ID. The inner rectangle of the
+// package is wide, so the first item takes the left column and the rest are
+// laid in bands from the top; the type's inner rectangle is tall, so its first
+// method takes the top band.
+@(test)
+test_declarations_and_methods_are_weighed_and_ordered_like_packages :: proc(t: ^testing.T) {
+	s := declarations_stream()
+	g, ok := stream_graph(t, &s)
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	for meaning in MEANINGS {
+		l := compute(&g, meaning)
+		defer destroy(&l)
+		if !check_plane(t, &g, &l, true, "declarations") {
+			continue
+		}
+		z := node_index(t, &g, "p#Z")
+		a := node_index(t, &g, "p#A")
+		b := node_index(t, &g, "p#B")
+		m1 := node_index(t, &g, "p#Z.M1")
+		m2 := node_index(t, &g, "p#Z.M2")
+		if z < 0 || a < 0 || b < 0 || m1 < 0 || m2 < 0 {
+			return
+		}
+		testing.expect_value(t, declaration_weight(&g, z), 3)
+		testing.expect_value(t, declaration_weight(&g, a), 1)
+
+		// The type of weight 3 is first, though its ID is the largest, and takes
+		// three times the area of a function.
+		expect_left_of(t, l.nodes[z], l.nodes[a], "the type p#Z", "the function p#A")
+		expect_left_of(t, l.nodes[z], l.nodes[b], "the type p#Z", "the function p#B")
+		ratio := box_area(l.nodes[z]) / box_area(l.nodes[a])
+		testing.expectf(
+			t,
+			abs(ratio - 3) <= 0.1,
+			"the area of p#Z over that of p#A is %g, want 3 (weights 3 and 1)",
+			ratio,
+		)
+
+		// Equal weights: the smaller ID comes first, here above, in the narrow
+		// column that is left.
+		testing.expectf(
+			t,
+			l.nodes[a].max.y <= l.nodes[b].min.y + EPS,
+			"p#A (y %g to %g) is not above p#B (y %g to %g)",
+			l.nodes[a].min.y,
+			l.nodes[a].max.y,
+			l.nodes[b].min.y,
+			l.nodes[b].max.y,
+		)
+		testing.expectf(
+			t,
+			l.nodes[m1].max.y <= l.nodes[m2].min.y + EPS,
+			"p#Z.M1 (y %g to %g) is not above p#Z.M2 (y %g to %g)",
+			l.nodes[m1].min.y,
+			l.nodes[m1].max.y,
+			l.nodes[m2].min.y,
+			l.nodes[m2].max.y,
+		)
+	}
+}
+
+// The nested stream with the declarations of its two external packages, as the
+// analyzer records those that a call reaches: a type with two methods and a
+// function in ext/a, and an interface with one method in ext/b.
+@(private = "file")
+nested_stream_with_external_declarations :: proc() -> (s: Stream) {
+	s = nested_stream()
+	add_external_decl(&s, "ext/a#Client", "Client", "type", "ext/a")
+	add_external_decl(&s, "ext/a#Client.Close", "Close", "method", "ext/a#Client")
+	add_external_decl(&s, "ext/a#Client.Do", "Do", "method", "ext/a#Client")
+	add_external_decl(&s, "ext/a#New", "New", "function", "ext/a")
+	add_external_decl(&s, "ext/b#Reader", "Reader", "interface", "ext/b")
+	add_external_decl(&s, "ext/b#Reader.Read", "Read", "method", "ext/b#Reader")
+	return
+}
+
+// An external package weighs 1 whatever it contains, so the declarations that
+// the analyzer records for it do not change a box of any group or package: the
+// overview is the one that the packages alone give, and an expanded external
+// package shows its declarations inside its small box. A package of the module
+// still weighs 1 plus its descendants.
+@(test)
+test_external_declarations_do_not_move_any_group_or_package :: proc(t: ^testing.T) {
+	with_declarations := nested_stream_with_external_declarations()
+	without := nested_stream()
+	a, a_ok := stream_graph(t, &with_declarations)
+	b, b_ok := stream_graph(t, &without)
+	if !a_ok || !b_ok {
+		if a_ok {
+			graph.destroy(&a)
+		}
+		if b_ok {
+			graph.destroy(&b)
+		}
+		return
+	}
+	defer graph.destroy(&a)
+	defer graph.destroy(&b)
+	if !testing.expectf(
+		   t,
+		   len(a.snap.nodes) == len(b.snap.nodes) + 6,
+		   "the stream with external declarations has %d nodes, the other %d: want 6 more",
+		   len(a.snap.nodes),
+		   len(b.snap.nodes),
+	   ) ||
+	   !testing.expect_value(t, len(a.groups), len(b.groups)) {
+		return
+	}
+
+	for meaning in MEANINGS {
+		la := compute(&a, meaning)
+		defer destroy(&la)
+		lb := compute(&b, meaning)
+		defer destroy(&lb)
+		what := fmt.tprintf("%v", meaning)
+		if !check_plane(t, &a, &la, true, what) || !check_plane(t, &b, &lb, true, what) {
+			continue
+		}
+		for group, gi in b.groups {
+			// The group trees are the same: declarations make no group.
+			testing.expect_value(t, a.groups[gi].path, group.path)
+			testing.expectf(
+				t,
+				la.groups[gi] == lb.groups[gi],
+				"%v: the box of group %q is %v with the external declarations, %v without",
+				meaning,
+				group.path,
+				la.groups[gi],
+				lb.groups[gi],
+			)
+		}
+		for node, i in b.snap.nodes {
+			if node.kind != .Package {
+				continue
+			}
+			index, found := graph.find_node(&a, node.id)
+			if !testing.expectf(t, found, "%v: the package %q is missing", meaning, node.id) {
+				continue
+			}
+			testing.expectf(
+				t,
+				la.nodes[index] == lb.nodes[i],
+				"%v: the box of package %q is %v with the external declarations, %v without",
+				meaning,
+				node.id,
+				la.nodes[index],
+				lb.nodes[i],
+			)
+		}
+
+		// The external declarations lie inside their package, which is as small as
+		// any package of weight 1.
+		client := node_index(t, &a, "ext/a#Client")
+		package_a := node_index(t, &a, "ext/a")
+		if client < 0 || package_a < 0 {
+			continue
+		}
+		x0, y0, x1, y1 := inner_rect(la.nodes[package_a], int(la.node_depth[package_a]))
+		inside := la.nodes[client]
+		testing.expectf(
+			t,
+			inside.min.x >= x0 - EPS &&
+			inside.min.y >= y0 - EPS &&
+			inside.max.x <= x1 + EPS &&
+			inside.max.y <= y1 + EPS,
+			"%v: ext/a#Client %v lies outside the inner rectangle of ext/a (%g, %g to %g, %g)",
+			meaning,
+			inside,
+			x0,
+			y0,
+			x1,
+			y1,
+		)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Cycle 3: heights.
 
@@ -767,6 +998,12 @@ sample_graphs :: proc(t: ^testing.T) -> (graphs: [dynamic]Named_Graph) {
 			append(&graphs, Named_Graph{"weights", g})
 		}
 	}
+	{
+		s := nested_stream_with_external_declarations()
+		if g, ok := stream_graph(t, &s); ok {
+			append(&graphs, Named_Graph{"nested with external declarations", g})
+		}
+	}
 	return
 }
 
@@ -796,6 +1033,8 @@ expect_z :: proc(t: ^testing.T, b: Box, bottom, top: f32, what, id: string) {
 // The z of every box, as the rules of each meaning define it, with the numbers
 // written out: LEVEL is 20, so a Flat step is 0.2; a group lies on the ground
 // 0.2 thick; a package stands 40 above the ground per import layer and is 10
+// thick; a type, an interface, or a function stands on the top of its package
+// and is 5 thick; a method stands on the top of its type or interface and is 5
 // thick.
 @(private = "file")
 check_heights :: proc(t: ^testing.T, g: ^graph.Graph, l: ^Layout, what: string) {
@@ -815,17 +1054,33 @@ check_heights :: proc(t: ^testing.T, g: ^graph.Graph, l: ^Layout, what: string) 
 		}
 	}
 	for node, i in g.snap.nodes {
-		if node.kind != .Package {
-			continue
+		package_index := g.package_of[i]
+		// The containment depth: a package is one level below its group, a type,
+		// an interface, or a function two, and a method three.
+		below_group: i32 = 2
+		#partial switch node.kind {
+		case .Package:
+			below_group = 1
+		case .Method:
+			below_group = 3
 		}
 		switch l.meaning {
 		case .Flat:
-			// A package is one level below its group.
-			bottom := f32(g.groups[g.group_of[i]].depth + 1) * 0.2
+			bottom := f32(g.groups[g.group_of[package_index]].depth + below_group) * 0.2
 			expect_z(t, l.nodes[i], bottom, bottom + 0.2, what, node.id)
 		case .Import_Layer:
-			bottom := f32(layers[i]) * 40
-			expect_z(t, l.nodes[i], bottom, bottom + 10, what, node.id)
+			// The package's floor, then its roof, which a declaration stands on, then
+			// a declaration's roof, which a method stands on.
+			floor := f32(layers[package_index]) * 40
+			bottom := floor
+			thickness: f32 = 10
+			switch below_group {
+			case 2:
+				bottom, thickness = floor + 10, 5
+			case 3:
+				bottom, thickness = floor + 10 + 5, 5
+			}
+			expect_z(t, l.nodes[i], bottom, bottom + thickness, what, node.id)
 		}
 	}
 }
@@ -862,16 +1117,25 @@ test_heights_of_the_nested_stream :: proc(t: ^testing.T) {
 		import_layer: [2]f32,
 	}
 	// A root group is depth 0, "cmd" 1, "cmd/tool" 2, and a package one deeper
-	// than its group. The import layers: ext/a, ext/b, deep/x/y, and cmd/other
-	// 0, store 1 (it imports ext/b), cmd/tool 2 (it imports store), app 3.
+	// than its group, a function or a type another one, a method yet another.
+	// The import layers: ext/a, ext/b, deep/x/y, and cmd/other 0, store 1 (it
+	// imports ext/b), cmd/tool 2 (it imports store), app 3. A declaration stands
+	// on its package's roof and is 5 thick, a method on its type's roof.
 	heights := []Height {
 		{".", true, {0, 0.2}, {0, 0.2}},
 		{"cmd/tool", true, {0.4, 0.6}, {0, 0.2}},
 		{"", true, {0, 0.2}, {0, 0.2}},
 		{"app", false, {0.2, 0.4}, {120, 130}},
+		{"app#Run", false, {0.4, 0.6}, {130, 135}},
+		{"app#Server", false, {0.4, 0.6}, {130, 135}},
+		{"app#Server.Start", false, {0.6, 0.8}, {135, 140}},
 		{"app/cmd/tool", false, {0.6, 0.8}, {80, 90}},
+		{"app/cmd/tool#main", false, {0.8, 1.0}, {90, 95}},
 		{"app/cmd/other", false, {0.6, 0.8}, {0, 10}},
 		{"app/internal/store", false, {0.4, 0.6}, {40, 50}},
+		{"app/internal/store#Open", false, {0.6, 0.8}, {50, 55}},
+		{"app/internal/store#Store", false, {0.6, 0.8}, {50, 55}},
+		{"app/internal/store#Store.Get", false, {0.8, 1.0}, {55, 60}},
 		{"app/deep/x/y", false, {0.4, 0.6}, {0, 10}},
 		{"ext/a", false, {0.2, 0.4}, {0, 10}},
 	}
@@ -945,9 +1209,11 @@ test_the_plane_does_not_depend_on_the_meaning :: proc(t: ^testing.T) {
 	}
 }
 
-// The extent is the root square in the plane and the boxes in z.
+// The extent is the root square in the plane and the boxes of the groups and
+// the packages in z: the camera's fit of the overview does not change with the
+// declarations and the methods that stand on those boxes.
 @(test)
-test_the_extent_spans_the_root_square_and_every_box :: proc(t: ^testing.T) {
+test_the_extent_spans_the_root_square_and_every_box_of_a_group_or_package :: proc(t: ^testing.T) {
 	graphs := sample_graphs(t)
 	defer destroy_graphs(&graphs)
 	for &named in graphs {
@@ -978,6 +1244,48 @@ test_the_extent_spans_the_root_square_and_every_box :: proc(t: ^testing.T) {
 			)
 		}
 	}
+}
+
+// A declaration or a method may reach higher than the extent, which holds the
+// groups and the packages only: in the nested stream the highest package, app,
+// stands at 120 to 130 in the Import_Layer layout, and the method that stands
+// on its type reaches 140; in the Flat layout the deepest package ends at 0.8
+// and the function that lies on it at 1.0.
+@(test)
+test_the_extent_leaves_out_declarations_and_methods :: proc(t: ^testing.T) {
+	s := nested_stream()
+	g, ok := stream_graph(t, &s)
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	start := node_index(t, &g, "app#Server.Start")
+	main := node_index(t, &g, "app/cmd/tool#main")
+	if start < 0 || main < 0 {
+		return
+	}
+
+	flat := compute(&g, .Flat)
+	defer destroy(&flat)
+	testing.expectf(
+		t,
+		approx(flat.extent.max.z, 0.8) && approx(flat.nodes[main].max.z, 1.0),
+		"Flat: the extent reaches %g, want 0.8, and the function lies up to %g, want 1.0",
+		flat.extent.max.z,
+		flat.nodes[main].max.z,
+	)
+
+	layers := compute(&g, .Import_Layer)
+	defer destroy(&layers)
+	testing.expectf(
+		t,
+		approx(layers.extent.max.z, 130) && approx(layers.nodes[start].max.z, 140),
+		"Import_Layer: the extent reaches %g, want 130, and the method up to %g, want 140",
+		layers.extent.max.z,
+		layers.nodes[start].max.z,
+	)
+	testing.expect_value(t, layers.extent.min, [3]f32{0, 0, 0})
+	testing.expect_value(t, flat.extent.min, [3]f32{0, 0, 0})
 }
 
 // ---------------------------------------------------------------------------
@@ -1020,12 +1328,13 @@ check_finite :: proc(t: ^testing.T, g: ^graph.Graph, l: ^Layout, what: string) -
 		}
 	}
 	for node, i in g.snap.nodes {
-		if node.kind == .Package && !box_finite(l.nodes[i]) {
+		if !box_finite(l.nodes[i]) {
 			testing.expectf(
 				t,
 				false,
-				"%s: package %q has a coordinate that is NaN or infinite: %v",
+				"%s: %v %q has a coordinate that is NaN or infinite: %v",
 				what,
+				node.kind,
 				node.id,
 				l.nodes[i],
 			)
@@ -1233,10 +1542,10 @@ test_squarify_tiles_a_rectangle_in_proportion_to_the_weights :: proc(t: ^testing
 // Cycle 5: the hash, and independence of the order of the records.
 
 // The bytes that the hash covers, written out another way than hash writes
-// them: for every package in node order, its ID and its box, then for every
-// group in group order, its path and its box; a box is min x, y, z and max x,
-// y, z, each as the four bytes of its IEEE-754 bits, least significant first,
-// with -0 as 0.
+// them: for every node in node order, its ID and its box, then for every group
+// in group order, its path and its box; a box is min x, y, z and max x, y, z,
+// each as the four bytes of its IEEE-754 bits, least significant first, with -0
+// as 0.
 @(private = "file")
 hashed_bytes :: proc(g: ^graph.Graph, l: ^Layout) -> [dynamic]byte {
 	bytes: [dynamic]byte
@@ -1255,10 +1564,8 @@ hashed_bytes :: proc(g: ^graph.Graph, l: ^Layout) -> [dynamic]byte {
 		}
 	}
 	for node, i in g.snap.nodes {
-		if node.kind == .Package {
-			append_string(&bytes, node.id)
-			put_box(&bytes, l.nodes[i])
-		}
+		append_string(&bytes, node.id)
+		put_box(&bytes, l.nodes[i])
 	}
 	for group, i in g.groups {
 		append_string(&bytes, group.path)
@@ -1435,11 +1742,20 @@ test_hash_changes_with_the_layout :: proc(t: ^testing.T) {
 			l := compute(&g, meaning)
 			defer destroy(&l)
 			base := hash(&g, &l)
+			// A package, a function of a package, a method of an interface, and the last group.
 			package_index := node_index(t, &g, "app/cmd/tool")
-			if package_index < 0 {
+			function_index := node_index(t, &g, "app/cmd/tool#main")
+			method_index := node_index(t, &g, "app/internal/store#Store.Get")
+			if package_index < 0 || function_index < 0 || method_index < 0 {
 				return
 			}
-			for box in ([2]^Box{&l.nodes[package_index], &l.groups[len(g.groups) - 1]}) {
+			boxes := [4]^Box {
+				&l.nodes[package_index],
+				&l.nodes[function_index],
+				&l.nodes[method_index],
+				&l.groups[len(g.groups) - 1],
+			}
+			for box in boxes {
 				for axis in 0 ..< 3 {
 					saved := box^
 					box.min[axis] += 1
@@ -1603,6 +1919,13 @@ test_hash_does_not_depend_on_the_order_of_the_records :: proc(t: ^testing.T) {
 		stream_destroy(&s)
 		check_order_independence(t, string(data), "weights")
 	}
+	{
+		s := nested_stream_with_external_declarations()
+		data := stream_bytes(&s)
+		defer delete(data)
+		stream_destroy(&s)
+		check_order_independence(t, string(data), "nested with external declarations")
+	}
 	for rel in FIXTURE_FILES {
 		path := strings.concatenate({FIXTURES, rel})
 		defer delete(path)
@@ -1618,9 +1941,9 @@ test_hash_does_not_depend_on_the_order_of_the_records :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------
 // Cycle 6: the real snapshots.
 
-// The directory that holds the two real snapshots of design Phase 0, which are
-// not in the repository. The test of them is skipped when this variable is not
-// set.
+// The directory that holds the two real snapshots of design Phase 0, as design
+// Phase 3 generated them again with calls. They are not in the repository. The
+// test of them is skipped when this variable is not set.
 @(private = "file")
 REAL_SNAPSHOTS_ENV :: "YGGDRA_REAL_SNAPSHOTS"
 
@@ -1629,13 +1952,29 @@ REAL_SNAPSHOTS_ENV :: "YGGDRA_REAL_SNAPSHOTS"
 @(private = "file")
 REAL_LAYOUT_LIMIT :: 100 * time.Millisecond
 
-// What design Phases 0 and 1 and the graph of design Phase 2 measured on the
-// real snapshots.
+// What design Phases 0 to 3 measured on the real snapshots, which design Phase 3
+// generated again with calls edges and external declaration nodes. The calls
+// reach three external packages in x/tools and one in sqlite that no module
+// package imports, so the packages are more than before, and the groups are the
+// same. The external group weighs 1 for each of its packages (92 of 5,364 in
+// x/tools and 36 of 4,654 in sqlite, the nodes of the module and those weights
+// together), which Phase 2's overview had too (89 of 5,361 and 35 of 4,653), so
+// its share of the root square, the area of its box over that of the square, is
+// 0.0172 and 0.0077; under the rule that every node counts, it would be 0.2033
+// and 0.0857.
 @(private = "file")
 Real_Snapshot :: struct {
 	file:             string,
 	packages, groups: int,
+	external_share:   f64,
 }
+
+// How far, as a fraction of the pinned share, the box of the external group may
+// be from its weight's share of the root square: the group is a strip about 17
+// units wide and 1,000 tall in x/tools, and the gaps between the boxes take 3
+// percent of such a strip.
+@(private = "file")
+EXTERNAL_SHARE_TOLERANCE :: 0.1
 
 @(test)
 test_real_snapshots :: proc(t: ^testing.T) {
@@ -1648,8 +1987,8 @@ test_real_snapshots :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, 120 * time.Second)
 
 	real_snapshots := []Real_Snapshot {
-		{"x-tools-v0.52.0.jsonl", 304, 229},
-		{"modernc-sqlite-v1.61.1.jsonl", 48, 15},
+		{"x-tools-v0.52.0.jsonl", 307, 229, 0.0172},
+		{"modernc-sqlite-v1.61.1.jsonl", 49, 15, 0.0077},
 	}
 	for want in real_snapshots {
 		path := strings.concatenate({dir, "/", want.file})
@@ -1703,8 +2042,27 @@ test_real_snapshots :: proc(t: ^testing.T) {
 				check_heights(t, &g, &l, want.file)
 			}
 			check_finite(t, &g, &l, want.file)
+
+			// The external group takes the share of the root square that Phase 2's
+			// overview gave it, though the analyzer records external declarations
+			// now: an external package weighs 1.
+			share := 0.0
+			for group, gi in g.groups {
+				if group.external {
+					share = box_area(l.groups[gi]) / (ROOT_SIZE * ROOT_SIZE)
+				}
+			}
+			testing.expectf(
+				t,
+				abs(share - want.external_share) <= EXTERNAL_SHARE_TOLERANCE * want.external_share,
+				"%s, %v: the external group takes %g of the root square, want %g",
+				want.file,
+				meaning,
+				share,
+				want.external_share,
+			)
 			log.infof(
-				"%s: %d nodes, %d packages, %d groups; %v layout in %v, hash %016x, extent z %g to %g",
+				"%s: %d nodes, %d packages, %d groups; %v layout in %v, hash %016x, extent z %g to %g, external group %g of the root square",
 				want.file,
 				len(g.snap.nodes),
 				want.packages,
@@ -1714,6 +2072,7 @@ test_real_snapshots :: proc(t: ^testing.T) {
 				first,
 				l.extent.min.z,
 				l.extent.max.z,
+				share,
 			)
 		}
 	}

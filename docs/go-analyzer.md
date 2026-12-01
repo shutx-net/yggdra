@@ -72,7 +72,9 @@ The analyzer uses the first `go` command on `PATH`. It does not pass its own env
 
 - Load the module that contains `<dir>`, with the pattern `./...` from the module's root directory. Nested modules are other modules and are not loaded.
 - Exclude test files.
-- Type-check from source rather than from compiled export data, so that loading does not build dependencies. The `go/packages` mode is `NeedName | NeedFiles | NeedImports | NeedDeps | NeedTypes | NeedSyntax | NeedModule`. `NeedDeps` is what keeps `go/packages` from asking the `go` command for export data: without it, `NeedTypes` makes `go/packages` list packages with `-export=true`, which builds the dependencies. With it, every package, the standard library included, is parsed and type-checked from source.
+- Type-check from source rather than from compiled export data, so that loading does not build dependencies. The `go/packages` mode is `NeedName | NeedFiles | NeedImports | NeedDeps | NeedTypes | NeedTypesInfo | NeedSyntax | NeedModule`. `NeedDeps` is what keeps `go/packages` from asking the `go` command for export data: without it, `NeedTypes` makes `go/packages` list packages with `-export=true`, which builds the dependencies. With it, every package, the standard library included, is parsed and type-checked from source.
+- `NeedTypesInfo` keeps the type checker's record of each syntax tree: the types of expressions, the object that each identifier uses, the selections of methods and fields, and the instantiations. The analyzer resolves the callee of every call from it ([How Go Constructs Are Recorded](#how-go-constructs-are-recorded)). It is kept for every package that `NeedDeps` type-checks, the standard library included, so it raises the memory of a large load.
+- The packages of one load share one file set. The analyzer relies on it: it finds the node of a declaration by the position of its name, which is unique only within one file set.
 - `go/packages` receives the isolated environment as its whole environment ([The `go` Command](#the-go-command)).
 - Load and type errors become `diagnostic` records with root-relative positions ([Diagnostics](#diagnostics)). The analyzer still emits everything it could establish.
 - Parse errors are reported at their positions in the file on disk. The parser applies `//line` directives to the positions of its errors, and the analyzer undoes that.
@@ -110,6 +112,16 @@ The analyzer uses the first `go` command on `PATH`. It does not pass its own env
 
 External code (the standard library and dependencies) is represented only as far as the analyzed module refers to it: external packages as import targets, and external functions, methods, and their containing types as call targets. **No edge starts at an external node**, and external declarations that nothing refers to are not emitted.
 
+A call whose target is outside the module ([How Go Constructs Are Recorded](#how-go-constructs-are-recorded)) makes these nodes, each with `external: true`, a `parent`, and no `loc`:
+
+- the function or method that is called, as a `function` or `method` node;
+- for a method, the type or interface that declares it, as the method's parent. Its kind is `interface` when its underlying type is an interface (`go:io#Reader` for a call of `Read` on an `io.Reader`), and `type` otherwise;
+- the package of the declaration, as the parent of the function or the type, also when no package of the module imports it. A method that a type has through an alias or through embedding belongs to the package that declares it: `os.FileMode` is an alias of `io/fs.FileMode`, so a call of its `IsDir` makes `go:io/fs`, `go:io/fs#FileMode`, and `go:io/fs#FileMode.IsDir`.
+
+The IDs follow [Node IDs](#node-ids), and the `name` of a package is the name in its package clause. A call of an instantiated generic function or method targets the uninstantiated declaration, so no ID contains `[`.
+
+Only a call makes these nodes. A function that is merely referred to, such as `errors.New` in `f := errors.New`, and a method that no call reaches, are not nodes, whatever their package exports.
+
 ## Node IDs
 
 IDs are stable across commits as long as a declaration keeps its package, receiver, and name.
@@ -137,15 +149,26 @@ IDs are stable across commits as long as a declaration keeps its package, receiv
 | --- | --- |
 | Package import | `imports`, `established` |
 | Call to a declared function or a concrete method | `calls`, `established`, target is the declaration |
+| Call of a method that a type has through embedding or through an alias | `calls`, `established`, target is the method of the type that declares it |
+| Call of an instantiated generic function, or of a method of an instantiated generic type | `calls`, `established`, target is the uninstantiated declaration |
+| Called method expression (`T.M(x)`, `(*T).M(x)`, `I.M(x)`) | A call of that method, so the same edge as `x.M()` |
 | Call to a method of an interface that is a node | `calls`, `established`, target is the interface's method node; the implementation that runs is not identified |
-| Call to a method of an interface that is not a node: an interface type written in place (a parameter of type `interface{ Close() error }`, a constraint written in a type parameter list) or an interface declared inside a function | `calls`, `unresolved`, no target |
-| Call through a function value (variable, field, parameter, returned function) | `calls`, `unresolved`, no target |
-| Any of the calls above in a package-level initializer | The same edge, with the package as source |
+| Call to a method of an interface that is not a node: an interface type written in place (a parameter of type `interface{ Close() error }`, a constraint written in a type parameter list), an interface declared inside a function, or an alias of an interface written in place | `calls`, `unresolved`, no target |
+| Call through a function value (variable, field, parameter, returned function, method value, element of a slice, result of a type assertion, value of a type parameter whose type set is function types) | `calls`, `unresolved`, no target |
+| `defer` and `go` statements | The call is a call, and is recorded like any other |
+| Any of the calls above in a package-level initializer, also inside a function literal there | The same edge, with the package as source |
+| Any of the calls above in an `init` function | The same edge, with that `init` function as source |
+| Method value or function reference that is not called (`f := t.M`, `g := F`) | Not a call; not recorded. Calling `f` later is a call through a function value |
 | Call to the `Error` method of the predeclared `error` type | Not recorded. `error` belongs to no package and has no node, like the built-ins |
-| Call whose callee does not type-check | Not an edge. The `error` diagnostic for the type error covers it |
+| Call whose callee does not type-check, such as an undefined function or a call of a value that is no function | Not an edge. The `error` diagnostic for the type error covers it |
 | Direct call of a function literal | Not an edge; the literal's body belongs to the enclosing declaration |
+| Call inside a declaration that is not a node: one named `_` (`func _()`, `func (T) _()`), one that repeats the ID of an earlier declaration, or a method whose receiver does not make it a node | Not recorded, because the call has no source. The last two are type errors that an `error` diagnostic reports, and a declaration named `_` cannot be called |
 | Conversions such as `T(x)` and built-ins such as `len` | Not calls; not recorded |
 | Reflection, dynamic registration, `go:linkname`, assembly | Not detected; not represented |
+
+An **interface that is a node** is an interface type declared at package level, in the module or in an external package. The target of a call to one of its methods is the method of the interface whose type literal declares it ([Node IDs](#node-ids)). That is the same method when the call goes through an interface that embeds it (`type J interface{ I }`), through a type declared from it (`type K I`), through a struct that embeds it, or through a type parameter that it constrains (`[T I]`). An external interface is a node only when a call reaches it ([Boundary of the Graph](#boundary-of-the-graph)).
+
+An interface that is not a node has no method nodes, so a call of its methods cannot name a target. That is the case for an interface written in place inside a named one (`type N interface{ interface{ M() } }`), and for a type parameter whose constraint is written in place (`[T interface{ M() }]`): the method belongs to the interface written in place.
 
 An `unresolved` edge always means that a call exists whose target cannot be named. It never stands for a failed analysis; that is an `error` diagnostic.
 
@@ -153,7 +176,7 @@ An `unresolved` edge always means that a call exists whose target cannot be name
 
 - A declaration's `loc` is the position of its name.
 - An `imports` site is the position of the import path's string literal. Every import that the `go` command resolves to a package, blank and dot imports included, is one site, so a package imported twice, or from two files, has one edge with several sites. An import that it does not resolve, such as an absolute or relative path, a self-import, or the import that closes a cycle, has no site; an `error` diagnostic reports it.
-- A `calls` site is the position of the call's opening parenthesis. Every call has exactly one, and no two calls share it.
+- A `calls` site is the position of the call's opening parenthesis. Every call has exactly one, and no two calls share it. All calls of one source to one target are one edge with all their sites, and all unresolved calls of one source are one edge.
 - Positions are those in the file on disk. `//line` directives are ignored, because they can name absolute paths and files that are not Go source.
 
 ## Diagnostics
@@ -181,6 +204,8 @@ A position that the type checker writes inside its own message, as in `method T.
 ## Tests
 
 - The fixture modules are in `fixtures/go`, and the golden snapshots in `fixtures/snapshots/golden`. The analyzer reproduces each snapshot byte for byte.
+- `fixtures/go/calls` is the fixture of [How Go Constructs Are Recorded](#how-go-constructs-are-recorded): one function for each row of the table that concerns calls and for each reading below it, with a comment that names the record it expects. It type-checks without a diagnostic, so every unresolved call and every call that is no edge is a case of the table, not a failure of the analysis. The calls that cannot type-check are in `fixtures/go/broken`.
+- `extract_test.go` writes small modules and checks the whole list of `calls` edges of each: source, target, certainty, and every site, so an edge that is missing or extra fails the test. Some calls go to a package whose import path sorts after the caller's, because the analyzer must know the declarations of every package before it classifies a call.
 - A golden snapshot is never edited by hand. `go test -run TestGolden -update .` in `plugins/go-analyzer` rewrites the snapshots from the analyzer's output, and each change is reviewed against this document.
 - Golden tests pass `-goos` and `-goarch`, so the result does not depend on the machine that runs them.
 - `go_version` is the full version of the `go` command. A change of the pinned Go version therefore changes every golden snapshot, and they are regenerated in the same change.

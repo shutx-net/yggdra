@@ -260,12 +260,17 @@ test_the_calls_of_a_function_include_the_unresolved_edge_which_has_no_other_end 
 			"Calls (4)",
 			"(no target)  unresolved, 2 sites",
 			"Start  established, 1 site",
-			"Get  established, 1 site",
+			"Get  established, interface method, 1 site",
 			"Load  established, 1 site",
 			"Called by (0)",
 		},
 		"the rows of app#Run",
 	)
+	// Each entry has the class of its edge: Get is a method of an interface, and nothing else is.
+	classes := [?]graph.Call_Class{.Unresolved, .Concrete, .Interface, .Concrete}
+	for class, i in classes {
+		testing.expect_value(t, calls.entries[i].class, class)
+	}
 	// The unresolved entry is never called established, and selecting it selects nothing.
 	text := detail_row_text(&d, 1)
 	testing.expect(
@@ -474,31 +479,57 @@ test_the_details_are_built_again_only_for_a_new_selection :: proc(t: ^testing.T)
 	defer graph.destroy(&g)
 	d := details_make(&g)
 	defer details_destroy(&d)
+	s := make_state(&g)
+	defer destroy_state(&s)
 	defer free_all(context.temp_allocator)
 
 	// Nothing is selected: no facts, no rows, and the first call with nothing builds nothing.
 	testing.expect_value(t, len(d.facts), 0)
 	testing.expect_value(t, len(d.rows), 0)
-	testing.expect(t, !details_follow(&d, {.None, -1}), "nothing selected, nothing to build")
+	testing.expect(t, !details_follow(&d, &s), "nothing selected, nothing to build")
 	testing.expect_value(t, d.builds, 0)
 
 	app := Selection{.Node, node_of(t, &g, "app")}
-	testing.expect(t, details_follow(&d, app), "a new selection is built")
+	select_node(&s, app.index)
+	testing.expect(t, details_follow(&d, &s), "a new selection is built")
 	testing.expect_value(t, d.builds, 1)
 	details_toggle(&d, 1)
 	rows := len(d.rows)
-	testing.expect(t, !details_follow(&d, app), "the same selection is not built again")
+	testing.expect(t, !details_follow(&d, &s), "the same selection is not built again")
 	testing.expect_value(t, d.builds, 1)
 	testing.expect_value(t, len(d.rows), rows) // the open entry stays open
 
+	// What the details do not depend on does not build them again: the edge mode and the hops.
+	set_edge_mode(&s, .All)
+	set_hops(&s, 3)
+	testing.expect(t, !details_follow(&d, &s), "the edge mode and the hops are not the details'")
+	testing.expect_value(t, d.builds, 1)
+	testing.expect_value(t, len(d.rows), rows)
+
 	// Another selection starts with every entry closed.
-	testing.expect(t, details_follow(&d, {.Node, node_of(t, &g, "ext")}), "another selection")
-	testing.expect(t, details_follow(&d, app), "back to the first one")
+	select_node(&s, node_of(t, &g, "ext"))
+	testing.expect(t, details_follow(&d, &s), "another selection")
+	select_node(&s, app.index)
+	testing.expect(t, details_follow(&d, &s), "back to the first one")
 	testing.expect_value(t, d.builds, 3)
 	testing.expect_value(t, len(d.rows), rows - 3)
 
+	// What the details do depend on builds them again for the same selection: the expansion, which
+	// decides what a box stands for, and the edge kind, which decides what its aggregates are.
+	details_toggle(&d, 1)
+	rows = len(d.rows)
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app"), true), "app expands")
+	testing.expect(t, details_follow(&d, &s), "the expansion changed")
+	testing.expect_value(t, d.builds, 4)
+	testing.expect_value(t, len(d.rows), rows - 3)
+	set_edge_kind(&s, .Calls)
+	testing.expect(t, details_follow(&d, &s), "the edge kind changed")
+	testing.expect_value(t, d.builds, 5)
+	testing.expect(t, !details_follow(&d, &s), "and then it is built")
+
 	// Clearing the selection clears the details.
-	testing.expect(t, details_follow(&d, {.None, -1}), "clearing is a change")
+	clear_selection(&s)
+	testing.expect(t, details_follow(&d, &s), "clearing is a change")
 	testing.expect_value(t, len(d.facts), 0)
 	testing.expect_value(t, len(d.sections), 0)
 	testing.expect_value(t, len(d.rows), 0)
@@ -559,6 +590,362 @@ test_the_text_of_names_is_the_snapshots_and_a_double_hash_is_not_special :: proc
 		return
 	}
 	testing.expect_value(t, called_by.entries[0].other, node_of(t, &g, "p#F"))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, phase 5: the class of every entry, and the aggregates that a box that stands for hidden
+// nodes holds, as sections of the details.
+
+@(test)
+test_a_collapsed_package_in_the_calls_kind_lists_the_aggregates_that_touch_it :: proc(
+	t: ^testing.T,
+) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	d := details_make(&g)
+	defer details_destroy(&d)
+	defer free_all(context.temp_allocator)
+
+	// Without a state, or with the kind imports, a package is its own edges and nothing else.
+	app := node_of(t, &g, "app")
+	details_set(&d, {.Node, app})
+	testing.expect_value(t, len(d.sections), 3)
+	select_node(&s, app)
+	testing.expect(t, !details_follow(&d, &s), "the details are those of app already")
+	testing.expect_value(t, len(d.sections), 3)
+
+	// With the kind calls, app is a collapsed package with children, so the box stands for
+	// declarations that are hidden: what they call, and what they are called by, is the box's.
+	set_edge_kind(&s, .Calls)
+	testing.expect(t, details_follow(&d, &s), "the kind changed")
+	testing.expect_value(t, row_kinds(&d), "TEETTETEEETTEETMMM")
+	expect_strings(
+		t,
+		row_texts(&d),
+		{
+			"Imports (2)",
+			"dir  established, 3 sites",
+			"ext  established, 2 sites",
+			"Imported by (0)",
+			"Calls (1)",
+			"Load  established, 1 site",
+			"Calls out (aggregated) (3)",
+			"(no target)  unresolved, 1 edge, 2 sites",
+			"dir  established, 2 edges, 2 sites",
+			"ext  established, 1 edge, 1 site",
+			"Calls in (aggregated) (0)",
+			"Calls inside (2)",
+			"app  established, 1 edge, 1 site",
+			"app  established, interface method, 1 edge, 1 site",
+			"Declarations (3)",
+			"function Run",
+			"type Server",
+			"interface Store",
+		},
+		"the rows of app, collapsed, in the calls kind",
+	)
+	testing.expect_value(t, len(d.sections), 6)
+	out, _ := section_named(t, &d, "Calls out (aggregated)")
+	testing.expect_value(t, out.form, Section_Form.Aggregated_Out)
+	testing.expect_value(t, out.direction, graph.Direction.Out)
+	testing.expect_value(t, out.kind, snapshot.Edge_Kind.Calls)
+	inside, _ := section_named(t, &d, "Calls inside")
+	testing.expect_value(t, inside.form, Section_Form.Aggregated_Inside)
+	in_section, _ := section_named(t, &d, "Calls in (aggregated)")
+	testing.expect_value(t, in_section.form, Section_Form.Aggregated_In)
+	testing.expect_value(t, in_section.direction, graph.Direction.In)
+	// The first three sections are the edges of the package, as they were.
+	for section in d.sections[:3] {
+		testing.expect_value(t, section.form, Section_Form.Edges)
+	}
+
+	// Each entry has the class of its aggregate, and a certainty that the panel can colour: the
+	// unresolved calls are unresolved, and the others established.
+	if !testing.expect_value(t, len(out.entries), 3) ||
+	   !testing.expect_value(t, len(inside.entries), 2) {
+		return
+	}
+	testing.expect_value(t, out.entries[0].class, graph.Call_Class.Unresolved)
+	testing.expect_value(t, out.entries[0].certainty, snapshot.Certainty.Unresolved)
+	testing.expect_value(t, out.entries[1].class, graph.Call_Class.Concrete)
+	testing.expect_value(t, out.entries[1].certainty, snapshot.Certainty.Established)
+	testing.expect_value(t, inside.entries[0].class, graph.Call_Class.Concrete)
+	testing.expect_value(t, inside.entries[1].class, graph.Call_Class.Interface)
+	testing.expect_value(t, inside.entries[1].certainty, snapshot.Certainty.Established)
+	// The other end of an aggregate is a node here: dir and ext link to their packages, and the
+	// entries without another box do not link.
+	testing.expect_value(t, out.entries[0].other, -1)
+	testing.expect_value(t, out.entries[1].other, node_of(t, &g, "app/sub/dir"))
+	testing.expect_value(t, out.entries[2].other, node_of(t, &g, "ext"))
+	testing.expect_value(t, d.rows[7].target, Selection{.None, -1})
+	testing.expect_value(t, d.rows[8].target, Selection{.Node, node_of(t, &g, "app/sub/dir")})
+	testing.expect_value(t, d.rows[9].target, Selection{.Node, node_of(t, &g, "ext")})
+	testing.expect_value(t, d.rows[12].target, Selection{.None, -1})
+
+	// An entry opens to a row for each site of each edge that it holds, with the names of the
+	// ends of that edge: the call of the package and the call of Run, both to Load.
+	testing.expect(t, details_toggle(&d, 8), "the entry for dir opens")
+	expect_strings(
+		t,
+		row_texts(&d)[8:11],
+		{
+			"dir  established, 2 edges, 2 sites",
+			"main.go:5:10  app -> Load",
+			"main.go:16:14  Run -> Load",
+		},
+		"the sites of the aggregate to dir",
+	)
+	testing.expect_value(t, row_kinds(&d), "TEETTETEESSETTEETMMM")
+	testing.expect_value(t, d.rows[9].kind, Detail_Row_Kind.Site)
+	testing.expect_value(t, d.rows[9].site, 0)
+	testing.expect_value(t, d.rows[10].site, 1)
+	testing.expect(t, details_toggle(&d, 7), "the entry for the unresolved calls opens")
+	expect_strings(
+		t,
+		row_texts(&d)[7:10],
+		{
+			"(no target)  unresolved, 1 edge, 2 sites",
+			"main.go:20:3  Run -> (no target)",
+			"main.go:22:9  Run -> (no target)",
+		},
+		"the sites of the unresolved aggregate",
+	)
+	// The calls inside the package: the one through an interface is its own entry.
+	inside_row := row_with_text(&d, .Entry, "app  established, interface method, 1 edge, 1 site")
+	if testing.expect(t, inside_row >= 0, "the entry for the interface calls") {
+		testing.expect(t, details_toggle(&d, inside_row), "it opens")
+		testing.expect_value(t, detail_row_text(&d, inside_row + 1), "main.go:17:11  Run -> Get")
+	}
+
+	// A package that is expanded stands for nothing hidden: its edges are all there is.
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app"), true), "app expands")
+	testing.expect(t, details_follow(&d, &s), "the expansion changed")
+	testing.expect_value(t, len(d.sections), 3)
+	for section in d.sections {
+		testing.expect_value(t, section.form, Section_Form.Edges)
+	}
+}
+
+@(test)
+test_a_collapsed_group_lists_the_aggregates_in_either_kind :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	d := details_make(&g)
+	defer details_destroy(&d)
+	defer free_all(context.temp_allocator)
+
+	// A group that is expanded holds nothing hidden; the details are what they were.
+	dir_group := group_of_path(t, &g, "sub/dir")
+	select_group(&s, dir_group)
+	testing.expect(t, details_follow(&d, &s), "the group is selected")
+	testing.expect_value(t, len(d.sections), 0)
+	testing.expect_value(t, row_kinds(&d), "TTM")
+
+	// Collapsed, in the kind imports: dir is hidden, so the group is the box that app imports and
+	// that imports ext.
+	testing.expect(
+		t,
+		set_expanded(&s, graph.box_of_group(&g, dir_group), false),
+		"sub/dir collapses",
+	)
+	testing.expect(t, details_follow(&d, &s), "the expansion changed")
+	testing.expect_value(t, row_kinds(&d), "TETETTTM")
+	expect_strings(
+		t,
+		row_texts(&d),
+		{
+			"Imports out (aggregated) (1)",
+			"ext  established, 1 edge, 1 site",
+			"Imports in (aggregated) (1)",
+			"app  established, 1 edge, 3 sites",
+			"Imports inside (0)",
+			"Directories (0)",
+			"Packages (1)",
+			"package dir",
+		},
+		"the rows of the collapsed group, imports",
+	)
+	testing.expect_value(t, len(d.sections), 3)
+	// Its links: ext is a node, and so is app.
+	testing.expect_value(t, d.rows[1].target, Selection{.Node, node_of(t, &g, "ext")})
+	testing.expect_value(t, d.rows[3].target, Selection{.Node, node_of(t, &g, "app")})
+	testing.expect(t, details_toggle(&d, 3), "the entry for app opens")
+	expect_strings(
+		t,
+		row_texts(&d)[3:7],
+		{
+			"app  established, 1 edge, 3 sites",
+			"main.go:4:2  app -> dir",
+			"server.go:5:2  app -> dir",
+			"store.go:3:2  app -> dir",
+		},
+		"the sites of the import of the group",
+	)
+
+	// The same group in the kind calls: dir has no calls of its own, and app calls into it twice,
+	// once by the package and once by Run, which is part of the collapsed app.
+	set_edge_kind(&s, .Calls)
+	testing.expect(t, details_follow(&d, &s), "the kind changed")
+	expect_strings(
+		t,
+		row_texts(&d),
+		{
+			"Calls out (aggregated) (0)",
+			"Calls in (aggregated) (1)",
+			"app  established, 2 edges, 2 sites",
+			"Calls inside (0)",
+			"Directories (0)",
+			"Packages (1)",
+			"package dir",
+		},
+		"the rows of the collapsed group, calls",
+	)
+	// The root group, collapsed, holds app, the group below it, and every call between them: the
+	// calls of the module are inside it, one aggregate for the concrete ones and one for the
+	// interface ones, and what leaves it is the unresolved calls and the call of ext.
+	testing.expect(
+		t,
+		set_expanded(&s, graph.box_of_group(&g, 0), false),
+		"the root group collapses",
+	)
+	select_group(&s, 0)
+	testing.expect(t, details_follow(&d, &s), "the root group is selected")
+	if !testing.expect(t, len(d.rows) >= 7, "the rows of the root group") {
+		return
+	}
+	expect_strings(
+		t,
+		row_texts(&d)[:7],
+		{
+			"Calls out (aggregated) (2)",
+			"(no target)  unresolved, 1 edge, 2 sites",
+			"ext  established, 1 edge, 1 site",
+			"Calls in (aggregated) (0)",
+			"Calls inside (2)",
+			".  established, 3 edges, 3 sites",
+			".  established, interface method, 1 edge, 1 site",
+		},
+		"the rows of the root group, collapsed, calls",
+	)
+	// What lies inside has no box to link to, and the unresolved calls have no other end.
+	testing.expect_value(t, d.rows[1].target, Selection{.None, -1})
+	testing.expect_value(t, d.rows[5].target, Selection{.None, -1})
+}
+
+@(test)
+test_a_collapsed_type_and_the_aggregates_that_a_function_has_no_part_in :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	d := details_make(&g)
+	defer details_destroy(&d)
+	defer free_all(context.temp_allocator)
+	set_edge_kind(&s, .Calls)
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app"), true), "app expands")
+
+	// The type Server is collapsed, with its method Start inside: Run calls the method, which
+	// calls ext, so the type has one aggregate in and one out.
+	select_node(&s, node_of(t, &g, "app#Server"))
+	testing.expect(t, details_follow(&d, &s), "Server is selected")
+	expect_strings(
+		t,
+		row_texts(&d),
+		{
+			"Calls (0)",
+			"Called by (0)",
+			"Calls out (aggregated) (1)",
+			"ext  established, 1 edge, 1 site",
+			"Calls in (aggregated) (1)",
+			"Run  established, 1 edge, 1 site",
+			"Calls inside (0)",
+			"Methods (1)",
+			"method Start",
+		},
+		"the rows of the collapsed type",
+	)
+	// The sites say which method calls which.
+	testing.expect(t, details_toggle(&d, 3), "the entry for ext opens")
+	testing.expect_value(t, detail_row_text(&d, 4), "server.go:16:12  Start -> Do")
+	testing.expect(t, details_toggle(&d, 6), "the entry for Run opens")
+	testing.expect_value(t, detail_row_text(&d, 7), "main.go:15:10  Run -> Start")
+
+	// A function has no children, so it stands for nothing; neither does a method, and a type
+	// that is expanded stands for no hidden node either.
+	select_node(&s, node_of(t, &g, "app#Run"))
+	testing.expect(t, details_follow(&d, &s), "Run is selected")
+	for section in d.sections {
+		testing.expect_value(t, section.form, Section_Form.Edges)
+	}
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app#Server"), true), "Server expands")
+	select_node(&s, node_of(t, &g, "app#Server"))
+	testing.expect(t, details_follow(&d, &s), "Server is selected")
+	for section in d.sections {
+		testing.expect_value(t, section.form, Section_Form.Edges)
+	}
+	// A type that is hidden has children but no box to stand for them, so its details are its own.
+	testing.expect(t, set_expanded(&s, box_of_id(t, &g, "app"), false), "app collapses")
+	select_node(&s, node_of(t, &g, "app#Server"))
+	testing.expect(t, details_follow(&d, &s), "Server is selected again")
+	for section in d.sections {
+		testing.expect_value(t, section.form, Section_Form.Edges)
+	}
+}
+
+@(test)
+test_the_text_of_an_entry_names_its_class :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	d := details_make(&g)
+	defer details_destroy(&d)
+	defer free_all(context.temp_allocator)
+
+	// ExternalCalls calls two methods of external interfaces and three other things that exist.
+	module :: "go:example.com/calls"
+	details_set(&d, {.Node, node_of(t, &g, module + "#ExternalCalls")})
+	expect_strings(
+		t,
+		row_texts(&d),
+		{
+			"Calls (5)",
+			"Hello  established, 1 site",
+			"Sprint  established, 1 site",
+			"Close  established, interface method, 1 site",
+			"Read  established, interface method, 1 site",
+			"WriteString  established, 1 site",
+			"Called by (0)",
+		},
+		"the rows of ExternalCalls",
+	)
+	// The unresolved calls of Unresolved, and its one call that is established.
+	details_set(&d, {.Node, node_of(t, &g, module + "#Unresolved")})
+	expect_strings(
+		t,
+		row_texts(&d),
+		{
+			"Calls (2)",
+			"(no target)  unresolved, 6 sites",
+			"returned  established, 1 site",
+			"Called by (0)",
+		},
+		"the rows of Unresolved",
+	)
 }
 
 @(test)

@@ -14,6 +14,11 @@ Box_Class :: enum u8 {
 	Group,
 	Package,
 	External, // an external package
+	Type,
+	Interface,
+	Function,
+	Method,
+	External_Declaration, // a type, interface, function, or method of an external package
 }
 
 // A box in raylib's coordinates: the layout's x and y are raylib's X and Z, and its z is raylib's Y.
@@ -26,18 +31,17 @@ Draw_Box :: struct {
 	depth:        i32, // containment depth: the deeper box wins when two are at the same distance
 }
 
-// The boxes of one layout in raylib's coordinates: the groups first, in the order of the graph's
-// groups, then the packages, in node order.
+// The boxes of one layout in raylib's coordinates, one for every group and every node and in the
+// graph's numbering of boxes (graph.box_count): the groups first, in the order of the graph's
+// groups, then the nodes, in node order. So the number of a box here is the number of the box in
+// the view's state, and `view.State.shown.visible[i]` says whether boxes[i] is drawn. Which of them
+// are is the view's decision (a declaration is a box that a package shows when it is expanded).
 build_draw_boxes :: proc(
 	g: ^graph.Graph,
 	l: layout.Layout,
 	allocator := context.allocator,
 ) -> []Draw_Box {
-	packages := 0
-	for i in 0 ..< len(g.snap.nodes) {
-		packages += 1 if layout.has_box(g, i32(i)) else 0
-	}
-	boxes := make([]Draw_Box, len(g.groups) + packages, allocator)
+	boxes := make([]Draw_Box, graph.box_count(g), allocator)
 	for i in 0 ..< len(g.groups) {
 		boxes[i] = to_draw_box(l.groups[i])
 		boxes[i].index = i32(i)
@@ -45,18 +49,33 @@ build_draw_boxes :: proc(
 		boxes[i].class = .Group
 		boxes[i].depth = l.group_depth[i]
 	}
-	next := len(g.groups)
 	for node, i in g.snap.nodes {
-		if !layout.has_box(g, i32(i)) {
-			continue
+		box := &boxes[len(g.groups) + i]
+		box^ = to_draw_box(l.nodes[i])
+		box.index = i32(i)
+		box.depth = l.node_depth[i]
+		// What a box is: a package, a type, an interface, a function, or a method, and for the
+		// declarations and methods of an external package only that they are external.
+		switch node.kind {
+		case .Package:
+			box.class = .External if node.external else .Package
+		case .Type:
+			box.class = .External_Declaration if node.external else .Type
+		case .Interface:
+			box.class = .External_Declaration if node.external else .Interface
+		case .Function:
+			box.class = .External_Declaration if node.external else .Function
+		case .Method:
+			box.class = .External_Declaration if node.external else .Method
 		}
-		boxes[next] = to_draw_box(l.nodes[i])
-		boxes[next].index = i32(i)
-		boxes[next].class = .External if node.external else .Package
-		boxes[next].depth = l.node_depth[i]
-		next += 1
 	}
 	return boxes
+}
+
+// Whether box number `box` is shown by a list of flags, one for each box. No list shows every box,
+// and a box that the list does not cover is not shown.
+box_shown :: proc(visible: []bool, box: int) -> bool {
+	return visible == nil || (box >= 0 && box < len(visible) && visible[box])
 }
 
 // The model's x and y are raylib's X and Z, and the model's z is raylib's Y.
@@ -67,29 +86,16 @@ to_draw_box :: proc(box: layout.Box) -> Draw_Box {
 	return {min = low, max = high, center = (low + high) * 0.5, size = high - low}
 }
 
-// The index in `boxes` of the box of a node, or -1 when it has none. `groups` is the number of
-// groups, which come first.
+// The index in `boxes` of the box of a node, or -1 when the list has none for it. `groups` is the
+// number of groups, which come first, and the nodes follow in node order.
 node_box :: proc(boxes: []Draw_Box, groups: int, node: i32) -> i32 {
-	if node < 0 || groups < 0 || groups > len(boxes) {
+	if node < 0 || groups < 0 || groups + int(node) >= len(boxes) {
 		return -1
 	}
-	// The packages come after the groups in node order, so a binary search finds one.
-	low, high := groups, len(boxes)
-	for low < high {
-		middle := (low + high) / 2
-		switch {
-		case boxes[middle].index < node:
-			low = middle + 1
-		case boxes[middle].index > node:
-			high = middle
-		case:
-			return i32(middle)
-		}
-	}
-	return -1
+	return i32(groups + int(node))
 }
 
-// The text a box shows: a group's label, a package's name.
+// The text a box shows: a group's label, a node's name.
 box_text :: proc(g: ^graph.Graph, box: Draw_Box) -> string {
 	if box.is_group {
 		return g.groups[box.index].label
@@ -110,12 +116,14 @@ extent_bounds :: proc(l: layout.Layout) -> Bounds {
 // view what stands on a group belongs to the picture. The bounds are in raylib's coordinates.
 // When the targets are all the root groups (nothing is selected), the whole layout is framed, and
 // the bounds are its extent alone: that holds the plane and the highest height, which no single box
-// does.
+// does. A box that `visible` (one flag for each box, nil for all) does not show has no bounds, nor
+// has a package below a group that is not shown.
 frame_bounds :: proc(
 	g: ^graph.Graph,
 	boxes: []Draw_Box,
 	extent: Bounds,
 	nodes, groups: []i32,
+	visible: []bool = nil,
 	allocator := context.allocator,
 ) -> []Bounds {
 	if len(nodes) + len(groups) == 0 {
@@ -125,16 +133,26 @@ frame_bounds :: proc(
 		return slice.clone([]Bounds{extent}, allocator)
 	}
 	list := make([dynamic]Bounds, context.temp_allocator)
-	add_node :: proc(list: ^[dynamic]Bounds, boxes: []Draw_Box, groups: int, node: i32) {
-		if index := node_box(boxes, groups, node); index >= 0 {
+	// A box that is hidden has no bounds: the box that stands for it is in the targets instead.
+	add_node :: proc(
+		list: ^[dynamic]Bounds,
+		boxes: []Draw_Box,
+		visible: []bool,
+		groups: int,
+		node: i32,
+	) {
+		if index := node_box(boxes, groups, node); index >= 0 && box_shown(visible, int(index)) {
 			append(list, Bounds{min = boxes[index].min, max = boxes[index].max})
 		}
 	}
 	for node in nodes {
-		add_node(&list, boxes, len(g.groups), node)
+		add_node(&list, boxes, visible, len(g.groups), node)
 	}
 	for group in groups {
-		if group < 0 || int(group) >= len(g.groups) || int(group) >= len(boxes) {
+		if group < 0 ||
+		   int(group) >= len(g.groups) ||
+		   int(group) >= len(boxes) ||
+		   !box_shown(visible, int(group)) {
 			continue
 		}
 		append(&list, Bounds{min = boxes[group].min, max = boxes[group].max})
@@ -145,7 +163,7 @@ frame_bounds :: proc(
 				break
 			}
 			for package_node in g.groups[i].packages {
-				add_node(&list, boxes, len(g.groups), package_node)
+				add_node(&list, boxes, visible, len(g.groups), package_node)
 			}
 		}
 	}
@@ -199,6 +217,8 @@ collect_label_candidates :: proc(
 	forced: []bool,
 	p: ^Projector,
 	text_width: Text_Width,
+	header: []bool = nil,
+	visible: []bool = nil,
 	allocator := context.allocator,
 ) -> []Label_Candidate {
 	list := make([dynamic]Label_Candidate, context.temp_allocator)
@@ -207,7 +227,13 @@ collect_label_candidates :: proc(
 		if i >= len(texts) {
 			break
 		}
+		if !box_shown(visible, i) {
+			continue
+		}
 		is_forced := i < len(forced) && forced[i]
+		// A directory, and a container that is expanded, is named along the header band that its
+		// children leave, and a box of any other kind in its face.
+		is_header := box.is_group || (i < len(header) && header[i])
 		top := [3]f32{box.center.x, box.max.y, box.center.z}
 		centre, depth, in_front := project(p, top)
 		if !in_front {
@@ -262,7 +288,7 @@ collect_label_candidates :: proc(
 			across, down := face.x1 - face.x0, face.y1 - face.y0
 			size = across * down
 			fits = across >= width + LABEL_PAD && down >= line_height
-			if box.is_group {
+			if is_header {
 				x, y = face.x0 + 3, face.y0 + 1
 			} else {
 				x = 0.5 * (face.x0 + face.x1) - 0.5 * width
@@ -277,7 +303,7 @@ collect_label_candidates :: proc(
 				math.sqrt(across.x * across.x + across.y * across.y),
 			)
 			fits = math.sqrt(size) >= width + LABEL_PAD && thin >= line_height
-			if box.is_group {
+			if is_header {
 				edge := 0.5 * (corners[0] + corners[1])
 				x, y = edge.x - 0.5 * width, edge.y + 1
 			} else {
@@ -294,7 +320,7 @@ collect_label_candidates :: proc(
 		}
 
 		tier := u8(1)
-		if box.class == .Group {
+		if is_header {
 			tier = 2
 		}
 		if is_forced {
@@ -391,15 +417,22 @@ place_labels :: proc(
 // while there is a selection.
 @(rodata)
 BASE_COLORS := [Box_Class]rl.Color {
-	.Group    = {58, 70, 92, 255},
-	.Package  = {52, 140, 108, 255},
-	.External = {140, 120, 88, 255},
+	.Group                = {58, 70, 92, 255},
+	.Package              = {52, 140, 108, 255},
+	.External             = {140, 120, 88, 255},
+	.Type                 = {120, 96, 196, 255}, // violet
+	.Interface            = {176, 88, 140, 255}, // plum
+	.Function             = {60, 120, 200, 255}, // blue
+	.Method               = {90, 150, 160, 255}, // slate teal
+	.External_Declaration = {190, 175, 120, 255}, // light khaki
 }
 
 BACKGROUND_COLOR :: rl.Color{22, 24, 30, 255}
 COLOR_SELECTION :: rl.Color{255, 64, 220, 255}
 COLOR_OUT :: rl.Color{255, 160, 0, 255}
 COLOR_IN :: rl.Color{0, 220, 255, 255}
+// The cross on a box whose own or hidden nodes make calls that have no target.
+COLOR_UNRESOLVED_MARK :: rl.Color{230, 40, 40, 255}
 // How far a box that is not highlighted turns toward the background while there is a selection.
 DIM_AMOUNT :: f32(0.62)
 COLOR_EDGE :: rl.Color{190, 200, 220, 150}
@@ -457,29 +490,34 @@ box_line_color :: proc(fill: rl.Color, role: view.Role) -> rl.Color {
 // Drawing. Nothing below is covered by a unit test: it needs a window, and the scripted runs of
 // the viewer (`yggdra view --script`) check it. It only applies what the procedures above decide.
 
-// An imports edge, as the boxes at its two ends.
-Edge_Ref :: struct {
-	index:    i32, // the edge, in g.snap.edges
-	from, to: i32, // the boxes of its source and its target, which are packages
+// A line of a frame: an aggregate of the shown kind that joins two boxes that are drawn.
+Line :: struct {
+	aggregate:   i32, // the aggregate, in view.State.aggregates
+	from, to:    i32, // the boxes at its two ends, in the renderer's boxes
+	class:       graph.Call_Class, // concrete, or an interface method: unresolved calls have no line
+	highlighted: bool,
+	out:         bool, // highlighted, on the side of what the selection reaches
 }
 
 // What the last frame drew, for the scripted runs to check.
 Frame_Record :: struct {
-	meaning:     layout.Meaning, // the layout that was drawn
-	drawn_boxes: int,
-	drawn_edges: int,
-	fill:        []rl.Color, // per box: the color of its solid
-	labels:      [dynamic]Placed_Label, // the names that were drawn
+	meaning:       layout.Meaning, // the layout that was drawn
+	drawn_boxes:   int, // the visible boxes
+	drawn_edges:   int, // the lines, of every kind and class
+	drawn_lines:   [view.Edge_Kind][graph.Call_Class]int, // the lines by the kind of their aggregate and its class
+	drawn_markers: int, // the crosses of unresolved calls
+	markers:       [dynamic]i32, // the boxes that a cross was drawn on
+	fill:          []rl.Color, // per box: the color of its solid, set for the boxes that were drawn
+	labels:        [dynamic]Placed_Label, // the names that were drawn
 }
 
-// The boxes of the layouts in both meanings, the anchors of the edges, the hovered box, and what
-// the last frame drew. The graph and the layouts' boxes live as long as it does.
+// The boxes of the layouts in both meanings, the hovered box, and what the last frame drew. The
+// graph and the layouts' boxes live as long as it does.
 Renderer :: struct {
 	g:          ^graph.Graph,
 	boxes:      [layout.Meaning][]Draw_Box, // the same boxes in both meanings, at other heights
 	extents:    [layout.Meaning]Bounds, // the whole layout in each meaning
-	anchors:    [layout.Meaning][][3]f32, // per box: where the edges of a package start and end
-	edges:      []Edge_Ref, // the imports edges
+	order:      []i32, // the boxes, the deepest first: a box comes after the boxes inside it
 	texts:      []string, // per box
 	text_width: Text_Width,
 	hovered:    i32, // a box, or -1
@@ -508,53 +546,41 @@ renderer_make :: proc(
 		.Import_Layer = layered,
 	}
 	for meaning in layout.Meaning {
-		boxes := r.boxes[meaning]
-		// An edge starts and ends at the middle of the top of a package's box, a little above it.
-		// In the flat view that is above the whole layout, so that no box hides a line.
-		top := layouts[meaning].extent.max.z + EDGE_LIFT
-		anchors := make([][3]f32, len(boxes), allocator)
-		for box, i in boxes {
-			if box.is_group {
-				continue
-			}
-			height := top if meaning == .Flat else box.max.y + EDGE_LIFT
-			anchors[i] = {box.center.x, height, box.center.z}
-		}
-		r.anchors[meaning] = anchors
 		r.extents[meaning] = extent_bounds(layouts[meaning])
 	}
+
+	// The boxes by decreasing depth, for the anchors of the lines: a box is deeper than the box that
+	// holds it, so every box comes after the boxes inside it.
+	r.order = make([]i32, len(r.boxes[.Flat]), allocator)
+	for i in 0 ..< len(r.order) {
+		r.order[i] = i32(i)
+	}
+	flat_boxes := r.boxes[.Flat]
+	slice.sort_by_with_data(r.order, proc(i, j: i32, data: rawptr) -> bool {
+			boxes := (^[]Draw_Box)(data)^
+			return boxes[i].depth > boxes[j].depth
+		}, &flat_boxes)
 
 	boxes := r.boxes[.Flat]
 	r.texts = make([]string, len(boxes), allocator)
 	for box, i in boxes {
 		r.texts[i] = box_text(g, box)
 	}
-	edges := make([dynamic]Edge_Ref, 0, len(g.snap.edges), allocator)
-	for edge, e in g.snap.edges {
-		if edge.kind != .Imports || edge.target < 0 {
-			continue
-		}
-		from := node_box(boxes, len(g.groups), edge.source)
-		to := node_box(boxes, len(g.groups), edge.target)
-		if from >= 0 && to >= 0 {
-			append(&edges, Edge_Ref{index = i32(e), from = from, to = to})
-		}
-	}
-	r.edges = edges[:]
 	r.frame.fill = make([]rl.Color, len(boxes), allocator)
 	r.frame.labels.allocator = allocator
+	r.frame.markers.allocator = allocator
 	return
 }
 
 renderer_destroy :: proc(r: ^Renderer) {
 	for meaning in layout.Meaning {
 		delete(r.boxes[meaning], r.allocator)
-		delete(r.anchors[meaning], r.allocator)
 	}
+	delete(r.order, r.allocator)
 	delete(r.texts, r.allocator)
-	delete(r.edges, r.allocator)
 	delete(r.frame.fill, r.allocator)
 	delete(r.frame.labels)
+	delete(r.frame.markers)
 	r^ = {}
 }
 
@@ -563,11 +589,46 @@ meaning_of :: proc(preset: Camera_Preset) -> layout.Meaning {
 	return .Flat if preset == .Top_Down else .Import_Layer
 }
 
-// The color of a highlighted edge: orange when it leads away from the selection's package (what the
-// selection imports), cyan when it leads to it. The view says which, because with more than one
-// hop an edge need not touch the package.
-edge_highlight_color :: proc(s: ^view.State, edge: int) -> rl.Color {
-	return COLOR_OUT if s.edge_out[edge] else COLOR_IN
+// The color of a highlighted aggregate: orange when it leads away from the selection (what the
+// selection reaches), cyan when it leads to it. The view says which, because with more than one
+// hop an aggregate need not touch the selection.
+edge_highlight_color :: proc(s: ^view.State, aggregate: int) -> rl.Color {
+	return COLOR_OUT if s.aggregate_out[aggregate] else COLOR_IN
+}
+
+// The lines of a frame, in the order that they are drawn: the aggregates that the view draws and
+// that have a line, those that are not highlighted first, so that the highlighted ones lie over
+// them. An aggregate has no line when its two ends are one box (its edges lie inside the box), when
+// it has no target (unresolved calls), or when an end has no box here.
+collect_lines :: proc(r: ^Renderer, s: ^view.State, allocator := context.allocator) -> []Line {
+	lines := make([dynamic]Line, 0, len(s.aggregates), allocator)
+	for pass in 0 ..< 2 {
+		for a, i in s.aggregates {
+			if !s.aggregate_drawn[i] || s.aggregate_highlighted[i] != (pass == 1) {
+				continue
+			}
+			if a.source == a.target || a.source < 0 || a.target < 0 {
+				continue
+			}
+			// The boxes of the renderer are the graph's, so an aggregate's ends are boxes here.
+			from, to := a.source, a.target
+			if int(from) >= len(r.boxes[.Flat]) || int(to) >= len(r.boxes[.Flat]) {
+				continue
+			}
+			append(
+				&lines,
+				Line {
+					aggregate = i32(i),
+					from = from,
+					to = to,
+					class = a.class,
+					highlighted = s.aggregate_highlighted[i],
+					out = s.aggregate_out[i],
+				},
+			)
+		}
+	}
+	return lines[:]
 }
 
 // The role of a box to the selection.
@@ -575,9 +636,10 @@ box_role :: proc(s: ^view.State, box: Draw_Box) -> view.Role {
 	return s.group_role[box.index] if box.is_group else s.node_role[box.index]
 }
 
-// Draws the boxes, their outlines, and the imports edges. Call it between BeginMode3D and
-// EndMode3D. It draws in passes (all the solid boxes, then all the outlines, then the edges),
-// because rlgl ends a draw call at every change of the primitive.
+// Draws the boxes that the view shows, their outlines, the lines of the aggregates, and the crosses
+// of unresolved calls. Call it between BeginMode3D and EndMode3D. It draws in passes (all the solid
+// boxes, then all the outlines, then the lines), because rlgl ends a draw call at every change of
+// the primitive.
 view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 	meaning := meaning_of(preset)
 	boxes := r.boxes[meaning]
@@ -585,30 +647,59 @@ view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 	r.frame.meaning = meaning
 	r.frame.drawn_boxes = 0
 	r.frame.drawn_edges = 0
+	r.frame.drawn_lines = {}
+	r.frame.drawn_markers = 0
+	clear(&r.frame.markers)
 	for box, i in boxes {
+		if !box_shown(s.shown.visible, i) {
+			continue
+		}
 		fill := box_fill_color(box.class, box_role(s, box), has_selection)
 		r.frame.fill[i] = fill
 		rl.DrawCubeV(box.center, box.size, fill)
 		r.frame.drawn_boxes += 1
 	}
 	for box, i in boxes {
+		if !box_shown(s.shown.visible, i) {
+			continue
+		}
 		rl.DrawCubeWiresV(box.center, box.size, box_line_color(r.frame.fill[i], box_role(s, box)))
 	}
 
-	// The edges that are not highlighted first, so that the highlighted ones lie over them.
-	anchors := r.anchors[meaning]
-	for pass in 0 ..< 2 {
-		for edge in r.edges {
-			if !s.edge_drawn[edge.index] || s.edge_highlighted[edge.index] != (pass == 1) {
-				continue
-			}
-			color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
-			if pass == 1 {
-				color = edge_highlight_color(s, int(edge.index))
-			}
-			rl.DrawLine3D(anchors[edge.from], anchors[edge.to], color)
-			r.frame.drawn_edges += 1
+	// The lines that are not highlighted come first, so that the highlighted ones lie over them. A
+	// line of the concrete calls and of the imports is solid. A line of the calls of a method of an
+	// interface is dashed and moved sideways, so that it never lies on a solid line between the
+	// same two boxes.
+	anchors := anchor_points(r, s, meaning, context.temp_allocator)
+	for line in collect_lines(r, s, context.temp_allocator) {
+		color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
+		if line.highlighted {
+			color = edge_highlight_color(s, int(line.aggregate))
 		}
+		from, to := anchors[line.from], anchors[line.to]
+		if line.class == .Interface {
+			from, to = shifted_line(from, to, SHIFT_AMOUNT)
+			for dash in dash_segments(from, to, context.temp_allocator) {
+				rl.DrawLine3D(dash.from, dash.to, color)
+			}
+		} else {
+			rl.DrawLine3D(from, to, color)
+		}
+		r.frame.drawn_edges += 1
+		r.frame.drawn_lines[s.edge_kind][line.class] += 1
+	}
+	// The crosses of unresolved calls lie on the tops of the boxes that make them.
+	for marker in collect_markers(r, s, context.temp_allocator) {
+		box := boxes[marker.box]
+		center := marker_point(box, anchors[marker.box].y)
+		for segment in marker_lines(center, marker_half(box)) {
+			for stroke in ([?]f32{-MARKER_STROKE, 0, MARKER_STROKE}) {
+				offset := [3]f32{stroke, 0, 0}
+				rl.DrawLine3D(segment.from + offset, segment.to + offset, COLOR_UNRESOLVED_MARK)
+			}
+		}
+		append(&r.frame.markers, marker.box)
+		r.frame.drawn_markers += 1
 	}
 	if r.hovered >= 0 && int(r.hovered) < len(boxes) {
 		box := boxes[r.hovered]
@@ -637,8 +728,11 @@ view_draw_labels :: proc(
 	boxes := r.boxes[meaning]
 	has_selection := s.selection.kind != .None
 	forced := make([]bool, len(boxes), context.temp_allocator)
+	header := make([]bool, len(boxes), context.temp_allocator)
 	for box, i in boxes {
 		forced[i] = has_selection && box_role(s, box) != .None
+		// A container that is expanded holds its children inside it: its name goes in its header band.
+		header[i] = box_shown(s.shown.visible, i) && s.expanded[i]
 	}
 	projector := projector_make(camera, window)
 	candidates := collect_label_candidates(
@@ -647,6 +741,8 @@ view_draw_labels :: proc(
 		forced,
 		&projector,
 		r.text_width,
+		header,
+		s.shown.visible,
 		context.temp_allocator,
 	)
 	placed := place_labels(candidates, MAX_LABELS, context.temp_allocator)
@@ -664,7 +760,7 @@ view_draw_labels :: proc(
 			)
 		}
 		color := rl.RAYWHITE
-		if box.class == .Group {
+		if box.class == .Group || header[label.box] {
 			color = {200, 215, 240, 255}
 		}
 		if has_selection && box_role(s, box) == .None {

@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // allPackages returns every package that the load reached, the roots and
@@ -123,10 +124,18 @@ func unparen(expr ast.Expr) ast.Expr {
 	}
 }
 
-// extract builds the nodes and the imports edges of the node packages
-// (docs/go-analyzer.md, "Node IDs" and "Packages"). The result passes the
-// writer's self-check for any source: when a type error makes declarations
-// collide, only the first one is a node. An error means a bug of the analyzer.
+// extract builds the nodes and the imports and calls edges of the node
+// packages (docs/go-analyzer.md, "Node IDs", "Packages", and "How Go Constructs
+// Are Recorded"). The result passes the writer's self-check for any source:
+// when a type error makes declarations collide, only the first one is a node,
+// and a call is an edge only when its source and target are nodes. An error
+// means a bug of the analyzer.
+//
+// It works in two passes. The first makes the nodes and the imports edges of
+// every package and records where each declaration is (declAt). The second
+// makes the calls edges: a call can target a package that sorts after the
+// caller's, so every declaration must be known before the first call is
+// classified.
 func extract(rw rewriter, modulePath string, nodePkgs []*packages.Package) (graph, error) {
 	var g graph
 	isNode := make(map[string]bool, len(nodePkgs))
@@ -134,8 +143,10 @@ func extract(rw rewriter, modulePath string, nodePkgs []*packages.Package) (grap
 		isNode[p.PkgPath] = true
 	}
 	external := make(map[string]node)
+	declAt := make(map[token.Pos]string)
+	filesOf := make([][]sourceFile, len(nodePkgs))
 
-	for _, p := range nodePkgs {
+	for i, p := range nodePkgs {
 		dir, err := packageDir(modulePath, p.PkgPath)
 		if err != nil {
 			return graph{}, err
@@ -147,7 +158,8 @@ func extract(rw rewriter, modulePath string, nodePkgs []*packages.Package) (grap
 		if err != nil {
 			return graph{}, err
 		}
-		decls, err := declarations(rw, p, pkgID, files)
+		filesOf[i] = files
+		decls, err := declarations(rw, p, pkgID, files, declAt)
 		if err != nil {
 			return graph{}, err
 		}
@@ -182,6 +194,14 @@ func extract(rw rewriter, modulePath string, nodePkgs []*packages.Package) (grap
 				})
 			}
 		}
+	}
+
+	for i, p := range nodePkgs {
+		edges, err := callEdges(rw, p, "go:"+p.PkgPath, filesOf[i], declAt, isNode, external)
+		if err != nil {
+			return graph{}, err
+		}
+		g.Edges = append(g.Edges, edges...)
 	}
 
 	for _, id := range sortedKeys(external) {
@@ -233,11 +253,20 @@ func locate(rw rewriter, p *packages.Package, pos token.Pos) (*location, error) 
 	return loc, nil
 }
 
+// declaration is a node that may stand, with the position of its name in the
+// file set of the load. When dedupe keeps one of several declarations with one
+// id, only its position finds the node: a call resolves to the declaration that
+// the type checker keeps, and the others have another position.
+type declaration struct {
+	node node
+	pos  token.Pos
+}
+
 // candidate is a declaration that may become a node. An interface also carries
 // the method nodes written in its type literal, which stand or fall with it.
 type candidate struct {
-	node    node
-	methods []node
+	declaration
+	methods []declaration
 }
 
 func compareNodes(a, b node) int {
@@ -248,7 +277,12 @@ func compareNodes(a, b node) int {
 // files must be sorted by path. When declarations of one package produce the
 // same id, which only a type error allows, the one that comes first in (file,
 // line, col) order is the node.
-func declarations(rw rewriter, p *packages.Package, pkgID string, files []sourceFile) ([]node, error) {
+//
+// It also records the id of every node in declAt, under the position of the
+// declaration's name. The type checker gives the same position to the function,
+// type, or method that it makes of a declaration, so declAt finds the node that
+// a call targets.
+func declarations(rw rewriter, p *packages.Package, pkgID string, files []sourceFile, declAt map[token.Pos]string) ([]node, error) {
 	var scope *types.Scope
 	if p.Types != nil {
 		scope = p.Types.Scope()
@@ -273,7 +307,7 @@ func declarations(rw rewriter, p *packages.Package, pkgID string, files []source
 					inits++
 					n.ID = initID(pkgID, filepath.Base(f.rel), inits)
 				}
-				candidates = append(candidates, candidate{node: n})
+				candidates = append(candidates, candidate{declaration: declaration{node: n, pos: d.Name.Pos()}})
 			case *ast.GenDecl:
 				if d.Tok != token.TYPE {
 					continue
@@ -288,7 +322,7 @@ func declarations(rw rewriter, p *packages.Package, pkgID string, files []source
 						return nil, err
 					}
 					n := node{ID: pkgID + "#" + ts.Name.Name, Kind: kindType, Name: ts.Name.Name, Parent: pkgID, Loc: loc}
-					c := candidate{node: n}
+					c := candidate{declaration: declaration{node: n, pos: ts.Name.Pos()}}
 					if isInterfaceSpec(scope, ts) {
 						c.node.Kind = kindInterface
 						if lit, ok := unparen(ts.Type).(*ast.InterfaceType); ok {
@@ -305,11 +339,11 @@ func declarations(rw rewriter, p *packages.Package, pkgID string, files []source
 	}
 	kept := dedupe(candidates, func(c candidate) node { return c.node })
 
-	var nodes []node
+	var decls []declaration
 	typeIDs := make(map[string]bool)
 	for _, c := range kept {
-		nodes = append(nodes, c.node)
-		nodes = append(nodes, c.methods...)
+		decls = append(decls, c.declaration)
+		decls = append(decls, c.methods...)
 		if c.node.Kind == kindType {
 			typeIDs[c.node.ID] = true
 		}
@@ -334,16 +368,22 @@ func declarations(rw rewriter, p *packages.Package, pkgID string, files []source
 			if err != nil {
 				return nil, err
 			}
-			nodes = append(nodes, node{
+			decls = append(decls, declaration{pos: d.Name.Pos(), node: node{
 				ID:     typeID + "." + d.Name.Name,
 				Kind:   kindMethod,
 				Name:   d.Name.Name,
 				Parent: typeID,
 				Loc:    loc,
-			})
+			}})
 		}
 	}
-	return dedupe(nodes, func(n node) node { return n }), nil
+	decls = dedupe(decls, func(d declaration) node { return d.node })
+	nodes := make([]node, len(decls))
+	for i, d := range decls {
+		nodes[i] = d.node
+		declAt[d.pos] = d.node.ID
+	}
+	return nodes, nil
 }
 
 // dedupe keeps, among the items with equal node ids, the one whose loc is
@@ -381,8 +421,8 @@ func isInterfaceSpec(scope *types.Scope, ts *ast.TypeSpec) bool {
 
 // interfaceMethods returns the method nodes written in an interface's own type
 // literal. Embedded interfaces and type unions are not methods.
-func interfaceMethods(rw rewriter, p *packages.Package, iface node, lit *ast.InterfaceType) ([]node, error) {
-	var methods []node
+func interfaceMethods(rw rewriter, p *packages.Package, iface node, lit *ast.InterfaceType) ([]declaration, error) {
+	var methods []declaration
 	if lit.Methods == nil {
 		return nil, nil
 	}
@@ -398,13 +438,13 @@ func interfaceMethods(rw rewriter, p *packages.Package, iface node, lit *ast.Int
 		if err != nil {
 			return nil, err
 		}
-		methods = append(methods, node{
+		methods = append(methods, declaration{pos: name.Pos(), node: node{
 			ID:     iface.ID + "." + name.Name,
 			Kind:   kindMethod,
 			Name:   name.Name,
 			Parent: iface.ID,
 			Loc:    loc,
-		})
+		}})
 	}
 	return methods, nil
 }
@@ -428,4 +468,184 @@ func declaringType(p *packages.Package, scope *types.Scope, ident *ast.Ident) st
 		}
 	}
 	return ident.Name
+}
+
+// callKind says what a call is in the graph.
+type callKind int
+
+const (
+	notACall        callKind = iota // no edge
+	callEstablished                 // an established edge to a node
+	callUnresolved                  // an unresolved edge
+)
+
+// callCollector collects the calls edges of one package.
+type callCollector struct {
+	rw       rewriter
+	p        *packages.Package
+	declAt   map[token.Pos]string
+	isNode   map[string]bool
+	external map[string]node
+	edges    []edge
+	err      error // the first error of locate, which ends the walk
+}
+
+// callEdges returns the calls edges of p. The source of a call is the function
+// or method whose body holds it, function literals included, or the package
+// when it is in the initializer of a package-level variable or constant. A body
+// whose declaration is not a node has no edges. Each call is one edge with one
+// site, and writeStream merges the edges that share their key.
+//
+// declAt, isNode, and external are those of extract. A call to a declaration
+// outside the module adds nodes to external.
+func callEdges(rw rewriter, p *packages.Package, pkgID string, files []sourceFile, declAt map[token.Pos]string, isNode map[string]bool, external map[string]node) ([]edge, error) {
+	if p.TypesInfo == nil {
+		return nil, nil
+	}
+	c := &callCollector{rw: rw, p: p, declAt: declAt, isNode: isNode, external: external}
+	for _, f := range files {
+		for _, decl := range f.syntax.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if source, ok := declAt[d.Name.Pos()]; ok && d.Body != nil {
+					c.collect(source, d.Body)
+				}
+			case *ast.GenDecl:
+				if d.Tok == token.VAR || d.Tok == token.CONST {
+					c.collect(pkgID, d)
+				}
+			}
+		}
+	}
+	return c.edges, c.err
+}
+
+// collect adds an edge for every call under root, nested calls and function
+// literals included.
+func (c *callCollector) collect(source string, root ast.Node) {
+	ast.Inspect(root, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || c.err != nil {
+			return c.err == nil
+		}
+		kind, target := c.classify(call)
+		if kind == notACall {
+			return true
+		}
+		site, err := locate(c.rw, c.p, call.Lparen)
+		if err != nil {
+			c.err = err
+			return false
+		}
+		e := edge{Kind: edgeCalls, Source: source, Target: target, Certainty: certaintyEstablished, Sites: []location{*site}}
+		if kind == callUnresolved {
+			e.Certainty = certaintyUnresolved
+		}
+		c.edges = append(c.edges, e)
+		return true
+	})
+}
+
+// classify decides what a call is: an edge to the node that the type checker
+// resolves the callee to, an edge without a target, or no edge.
+func (c *callCollector) classify(call *ast.CallExpr) (callKind, string) {
+	info := c.p.TypesInfo
+	fun := unparen(call.Fun)
+	if _, ok := fun.(*ast.FuncLit); ok {
+		// The literal's body belongs to the enclosing declaration, and the call
+		// of the literal itself has no target to name.
+		return notACall, ""
+	}
+	if tv := info.Types[fun]; tv.IsType() || tv.IsBuiltin() {
+		return notACall, ""
+	}
+	switch obj := typeutil.Callee(info, call).(type) {
+	case *types.Func:
+		return c.function(obj)
+	case *types.Var, nil:
+		// A variable, a parameter, or a field holds the function, and so does the
+		// result of a call, an index expression, or a type assertion. The type
+		// checker records the type of every call that it accepts, and none of a
+		// call of something that is no function, such as an int or a value of a
+		// type parameter that is no function type.
+		if _, ok := info.Types[call]; ok {
+			return callUnresolved, ""
+		}
+	}
+	return notACall, ""
+}
+
+// function classifies a call of a function or a method. typeutil.Callee has
+// already replaced an instantiation with the generic declaration.
+func (c *callCollector) function(f *types.Func) (callKind, string) {
+	pkg := f.Pkg()
+	if pkg == nil {
+		return notACall, ""
+	}
+	var named *types.Named
+	if recv := f.Signature().Recv(); recv != nil {
+		if named = declaredType(recv.Type()); named == nil {
+			// The method of an interface that is no node: written in place, or
+			// declared inside a function.
+			return callUnresolved, ""
+		}
+	}
+	if c.isNode[pkg.Path()] {
+		if id, ok := c.declAt[f.Pos()]; ok {
+			return callEstablished, id
+		}
+		// A type error kept the declaration from being a node, so there is no
+		// target to name.
+		return notACall, ""
+	}
+	return callEstablished, c.externalTarget(pkg, named, f)
+}
+
+// declaredType returns the named type that a method's receiver type names, or
+// nil when the receiver is anything else. The receiver may be a pointer, and an
+// alias is the type it names. An instantiation is the generic type.
+func declaredType(recv types.Type) *types.Named {
+	if ptr, ok := types.Unalias(recv).(*types.Pointer); ok {
+		recv = ptr.Elem()
+	}
+	named, ok := types.Unalias(recv).(*types.Named)
+	if !ok {
+		return nil
+	}
+	named = named.Origin()
+	obj := named.Obj()
+	if obj.Pkg() == nil || obj.Pkg().Scope().Lookup(obj.Name()) != obj {
+		return nil
+	}
+	return named
+}
+
+// externalTarget returns the id of the node of a function or a method outside
+// the module, and adds to external the nodes that it needs: the package, and for
+// a method the type or interface that declares it. named is the type of the
+// method's receiver, or nil for a function.
+func (c *callCollector) externalTarget(pkg *types.Package, named *types.Named, f *types.Func) string {
+	pkgID := "go:" + pkg.Path()
+	if _, ok := c.external[pkgID]; !ok {
+		name := pkg.Name()
+		if name == "" {
+			name = path.Base(pkg.Path())
+		}
+		c.external[pkgID] = node{ID: pkgID, Kind: kindPackage, Name: name, External: true}
+	}
+	if named == nil {
+		id := pkgID + "#" + f.Name()
+		c.external[id] = node{ID: id, Kind: kindFunction, Name: f.Name(), Parent: pkgID, External: true}
+		return id
+	}
+	typeName := named.Obj().Name()
+	typeID := pkgID + "#" + typeName
+	kind := kindType
+	if types.IsInterface(named.Underlying()) {
+		kind = kindInterface
+	}
+	c.external[typeID] = node{ID: typeID, Kind: kind, Name: typeName, Parent: pkgID, External: true}
+	id := typeID + "." + f.Name()
+	c.external[id] = node{ID: id, Kind: kindMethod, Name: f.Name(), Parent: typeID, External: true}
+	return id
 }

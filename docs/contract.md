@@ -196,7 +196,7 @@ The core rejects a stream that breaks any rule in this document. It stops at the
 
 ## Limits
 
-The same limits apply to an analyzer's output and to a saved snapshot. They are parameters of the reader, so tests can exceed small limits without large fixtures. The defaults below were checked against the snapshots of two real projects, which stay far below them ([initial-plan.md §9](initial-plan.md#9-implementation-sequence) gives the measurements). Those snapshots have no `calls` edges yet, so the defaults are revisited once calls are extracted (design Phase 3).
+The same limits apply to an analyzer's output and to a saved snapshot. They are parameters of the reader, so tests can exceed small limits without large fixtures. The defaults below were checked against the snapshots of two real projects, which stay far below them ([initial-plan.md §9](initial-plan.md#9-implementation-sequence) gives the measurements). Design Phase 3 checked them again against snapshots of the same two projects with `calls` edges: the longest line is 79,159 bytes of 16 MiB, the most records are 32,085 of 4,000,000, the largest stream is 9,718,452 bytes of 1 GiB, and the nesting depth is 3 of 8. The defaults stay as they are.
 
 | Limit | Default |
 | --- | --- |
@@ -206,7 +206,7 @@ The same limits apply to an analyzer's output and to a saved snapshot. They are 
 | Nesting depth of arrays and objects | 8 |
 
 - Valid records nest at most three levels deep: a record, `sites`, and a site. A line within the length limit can still nest deeply enough to overflow the stack of a recursive parser, so readers check the depth before parsing a line.
-- `sites` has no limit of its own, so the line length limit is also the limit on the sites of one edge. If a real project exceeds it, the limit is raised, or a contract change caps the sites and records how many were dropped.
+- `sites` has no limit of its own, so the line length limit is also the limit on the sites of one edge. If a real project exceeds it, the limit is raised, or a contract change caps the sites and records how many were dropped. The most sites on one edge in the real snapshots is 1,213, a `calls` edge of 79,159 bytes, so no cap is needed for them.
 - How much of the analyzer's stderr the core keeps is the core's own policy, not part of this contract.
 
 ## Analyzer Conventions

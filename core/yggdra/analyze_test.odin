@@ -208,7 +208,7 @@ counted :: proc(count: int, noun: string) -> string {
 
 @(test)
 test_the_summary_counts_what_the_snapshot_holds :: proc(t: ^testing.T) {
-	names := [?]string{"basic", "basic-windows", "broken", "toonew", "vendored"}
+	names := [?]string{"basic", "basic-windows", "broken", "calls", "toonew", "vendored"}
 	incomplete_seen := 0
 	for name in names {
 		path := strings.concatenate({FIXTURES, "golden/", name, ".jsonl"})
@@ -799,6 +799,7 @@ test_scan_with_the_go_analyzer_writes_the_golden_snapshots :: proc(t: ^testing.T
 			{"-goos", "windows", "-goarch", "arm64", "-tags", "zeta,alpha"},
 		},
 		{"broken", "broken", LINUX_AMD64},
+		{"calls", "calls", LINUX_AMD64},
 		{"toonew", "toonew", LINUX_AMD64},
 		{"vendored", "vendored", LINUX_AMD64},
 	}
