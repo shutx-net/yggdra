@@ -1,0 +1,1355 @@
+package view
+
+import "../graph"
+import "../snapshot"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+
+// Odin compiles a package's _test.odin files into the package itself, so
+// everything here that is not a test is private to the file, and importers do
+// not see it.
+
+// The repository's snapshot fixtures. #directory is the absolute directory of
+// this file, so the tests find them from any working directory.
+@(private = "file")
+FIXTURES :: #directory + "../../fixtures/snapshots/"
+
+// The fixtures that the oracle tests run on: both have module and external
+// packages, imports edges, and declarations. all-features also has calls edges.
+@(private = "file")
+FIXTURE_FILES :: [?]string{"golden/basic.jsonl", "valid/all-features.jsonl"}
+
+// Reads and validates a fixture and builds its graph. The graph owns the
+// snapshot, so graph.destroy(&g) frees both.
+@(private = "file")
+load_fixture :: proc(
+	t: ^testing.T,
+	rel: string,
+	loc := #caller_location,
+) -> (
+	g: graph.Graph,
+	ok: bool,
+) {
+	path := strings.concatenate({FIXTURES, rel})
+	defer delete(path)
+	s, err, file_err, read_ok := snapshot.load_file(path)
+	if !read_ok {
+		testing.expectf(
+			t,
+			false,
+			"%s: line %d: %s: %s (file error %v)",
+			rel,
+			err.line,
+			snapshot.rule_name(err.rule),
+			err.message,
+			file_err,
+			loc = loc,
+		)
+		return
+	}
+	return graph.build(s), true
+}
+
+// A stream written out in the test: the header, the lines given, and the
+// complete record with the counts that the caller states.
+@(private = "file")
+read_stream :: proc(
+	t: ^testing.T,
+	lines: string,
+	nodes, edges: int,
+	loc := #caller_location,
+) -> (
+	g: graph.Graph,
+	ok: bool,
+) {
+	text := fmt.aprintf(
+		"%s\n%s" + `{{"type":"complete","nodes":%d,"edges":%d,"diagnostics":0}}` + "\n",
+		`{"type":"header","schema_version":0,"analyzer":{"name":"test","version":"0"},"context":{"module":"m"}}`,
+		lines,
+		nodes,
+		edges,
+	)
+	defer delete(text)
+	s, err, read_ok := snapshot.read(transmute([]byte)text)
+	if !read_ok {
+		testing.expectf(
+			t,
+			false,
+			"the stream was rejected at line %d: %s: %s",
+			err.line,
+			snapshot.rule_name(err.rule),
+			err.message,
+			loc = loc,
+		)
+		return
+	}
+	return graph.build(s), true
+}
+
+@(private = "file")
+node_of :: proc(t: ^testing.T, g: ^graph.Graph, id: string, loc := #caller_location) -> i32 {
+	node, found := graph.find_node(g, id)
+	testing.expectf(t, found, "the graph has no node %q", id, loc = loc)
+	return node
+}
+
+@(private = "file")
+group_of_path :: proc(
+	t: ^testing.T,
+	g: ^graph.Graph,
+	path: string,
+	loc := #caller_location,
+) -> i32 {
+	for group, i in g.groups {
+		if group.path == path {
+			return i32(i)
+		}
+	}
+	testing.expectf(t, false, "the graph has no group %q", path, loc = loc)
+	return -1
+}
+
+@(private = "file")
+expect_role :: proc(t: ^testing.T, s: ^State, id: string, want: Role, loc := #caller_location) {
+	node, found := graph.find_node(s.g, id)
+	if !testing.expectf(t, found, "the graph has no node %q", id, loc = loc) {
+		return
+	}
+	testing.expectf(
+		t,
+		s.node_role[node] == want,
+		"the role of %s is %v, want %v",
+		id,
+		s.node_role[node],
+		want,
+		loc = loc,
+	)
+}
+
+// The module package that most module packages import (the lowest node on a
+// tie, which is the first by ID), or -1.
+@(private = "file")
+most_imported :: proc(g: ^graph.Graph) -> i32 {
+	best, best_count := i32(-1), -1
+	for node, i in g.snap.nodes {
+		if node.kind != .Package || node.external {
+			continue
+		}
+		count := 0
+		for importer in g.imports_in[i] {
+			if !g.snap.nodes[importer].external {
+				count += 1
+			}
+		}
+		if count > best_count {
+			best, best_count = i32(i), count
+		}
+	}
+	return best
+}
+
+// What the rules say a package's role is when `selected` is a selected package,
+// computed from the graph's import lists and not from the view. An external
+// package is a neighbour only when the edge mode shows it. A package that
+// imports the selection and is imported by it is In. The selection itself is
+// Selected, even when it imports itself.
+@(private = "file")
+oracle_package_role :: proc(g: ^graph.Graph, selected: i32, mode: Edge_Mode, node: i32) -> Role {
+	if node == selected {
+		return .Selected
+	}
+	if mode == .Module && g.snap.nodes[node].external {
+		return .None
+	}
+	if slice.contains(g.imports_in[selected], node) {
+		return .In
+	}
+	if slice.contains(g.imports_out[selected], node) {
+		return .Out
+	}
+	return .None
+}
+
+// Checks every node's role and every group's role against the oracle, for a
+// selected package (or, with `declaration` >= 0, a selected declaration of it).
+@(private = "file")
+check_package_selection :: proc(
+	t: ^testing.T,
+	g: ^graph.Graph,
+	s: ^State,
+	selected: i32,
+	declaration: i32,
+	mode: Edge_Mode,
+	what: string,
+	loc := #caller_location,
+) {
+	for node, i in g.snap.nodes {
+		want := Role.None
+		switch {
+		case declaration >= 0 && i32(i) == declaration:
+			want = .Selected
+		case declaration >= 0 && i32(i) == selected:
+			want = .Home
+		case node.kind == .Package:
+			want = oracle_package_role(g, selected, mode, i32(i))
+		}
+		testing.expectf(
+			t,
+			s.node_role[i] == want,
+			"%s, %v: the role of %s is %v, want %v",
+			what,
+			mode,
+			node.id,
+			s.node_role[i],
+			want,
+			loc = loc,
+		)
+	}
+	for role, i in s.group_role {
+		testing.expectf(
+			t,
+			role == .None,
+			"%s, %v: the role of group %q is %v, want None",
+			what,
+			mode,
+			g.groups[i].path,
+			role,
+			loc = loc,
+		)
+	}
+	testing.expectf(
+		t,
+		s.home == selected,
+		"%s: the home is %d, want %d",
+		what,
+		s.home,
+		selected,
+		loc = loc,
+	)
+}
+
+@(test)
+test_selecting_a_package_marks_what_it_imports_and_what_imports_it :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		for mode in Edge_Mode {
+			s := make_state(&g)
+			defer destroy_state(&s)
+			set_edge_mode(&s, mode)
+			for node, i in g.snap.nodes {
+				if node.kind != .Package {
+					continue
+				}
+				select_node(&s, i32(i))
+				testing.expect_value(t, s.selection, Selection{.Node, i32(i)})
+				check_package_selection(t, &g, &s, i32(i), -1, mode, node.id)
+			}
+		}
+	}
+}
+
+@(test)
+test_the_most_imported_package_of_basic_has_the_expected_roles :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+
+	app := most_imported(&g)
+	testing.expect_value(t, g.snap.nodes[app].id, "go:example.com/basic")
+	select_node(&s, app)
+
+	// The edge mode Module hides the external packages.
+	expect_role(t, &s, "go:example.com/basic", .Selected)
+	expect_role(t, &s, "go:example.com/basic/cmd/tool", .In)
+	expect_role(t, &s, "go:example.com/basic/internal/util", .Out)
+	expect_role(t, &s, "go:example.com/basic/shapes", .Out)
+	for external in ([?]string{"go:embed", "go:example.com/dep", "go:fmt", "go:strings", "go:unsafe"}) {
+		expect_role(t, &s, external, .None)
+	}
+	// Not an import of the selection: no role, although its importer is one.
+	expect_role(t, &s, "go:example.com/dep/sub", .None)
+	// The declarations of the package have no role of their own.
+	expect_role(t, &s, "go:example.com/basic#Celsius", .None)
+
+	// The edge mode All shows them.
+	set_edge_mode(&s, .All)
+	for external in ([?]string{"go:embed", "go:example.com/dep", "go:fmt", "go:strings", "go:unsafe"}) {
+		expect_role(t, &s, external, .Out)
+	}
+	expect_role(t, &s, "go:example.com/dep/sub", .None)
+	expect_role(t, &s, "go:example.com/basic/internal/util", .Out)
+}
+
+@(test)
+test_external_neighbours_are_marked_only_when_the_edge_mode_shows_them :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+
+	// app imports app/sub/dir and ext; app/sub/dir imports ext, which is external.
+	select_node(&s, node_of(t, &g, "app/sub/dir"))
+	testing.expect_value(t, s.edge_mode, Edge_Mode.Module)
+	expect_role(t, &s, "app/sub/dir", .Selected)
+	expect_role(t, &s, "app", .In)
+	expect_role(t, &s, "ext", .None)
+
+	// Changing the edge mode changes the roles of the selection that is there.
+	set_edge_mode(&s, .All)
+	testing.expect_value(t, s.edge_mode, Edge_Mode.All)
+	expect_role(t, &s, "ext", .Out)
+	expect_role(t, &s, "app", .In)
+	set_edge_mode(&s, .Selection)
+	testing.expect_value(t, s.edge_mode, Edge_Mode.Selection)
+	expect_role(t, &s, "ext", .Out)
+	set_edge_mode(&s, .Module)
+	expect_role(t, &s, "ext", .None)
+	expect_role(t, &s, "app/sub/dir", .Selected)
+}
+
+@(test)
+test_selecting_a_declaration_makes_its_package_the_home :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		decl_count := 0
+		for mode in Edge_Mode {
+			s := make_state(&g)
+			defer destroy_state(&s)
+			set_edge_mode(&s, mode)
+			for node, i in g.snap.nodes {
+				if node.kind == .Package {
+					continue
+				}
+				decl_count += 1
+				// A method's package is that of its type or interface.
+				home := g.package_of[i]
+				testing.expect(t, home >= 0)
+				select_node(&s, i32(i))
+				testing.expect_value(t, s.selection, Selection{.Node, i32(i)})
+				check_package_selection(t, &g, &s, home, i32(i), mode, node.id)
+			}
+		}
+		testing.expectf(t, decl_count > 0, "%s has no declaration", rel)
+	}
+}
+
+@(test)
+test_selecting_a_declaration_marks_the_imports_of_its_package :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	set_edge_mode(&s, .All)
+
+	// A method of a type of app/sub/dir's importer.
+	select_node(&s, node_of(t, &g, "app#Server.Start"))
+	expect_role(t, &s, "app#Server.Start", .Selected)
+	expect_role(t, &s, "app", .Home)
+	expect_role(t, &s, "app/sub/dir", .Out)
+	expect_role(t, &s, "ext", .Out)
+	// The other declarations of the package have no role, and neither has a node of another package.
+	expect_role(t, &s, "app#Run", .None)
+	expect_role(t, &s, "app#Server", .None)
+	expect_role(t, &s, "app/sub/dir#Load", .None)
+	expect_role(t, &s, "ext#Client.Do", .None)
+	testing.expect_value(t, s.home, node_of(t, &g, "app"))
+
+	// A function of the package that is imported by app.
+	select_node(&s, node_of(t, &g, "app/sub/dir#Load"))
+	expect_role(t, &s, "app/sub/dir#Load", .Selected)
+	expect_role(t, &s, "app/sub/dir", .Home)
+	expect_role(t, &s, "app", .In)
+	expect_role(t, &s, "ext", .Out)
+	expect_role(t, &s, "app#Server.Start", .None)
+	testing.expect_value(t, s.home, node_of(t, &g, "app/sub/dir"))
+}
+
+// Every group below `group` (itself included), by the parent links.
+@(private = "file")
+group_in_subtree :: proc(g: ^graph.Graph, root, group: i32) -> bool {
+	for current := group; current >= 0; current = g.groups[current].parent {
+		if current == root {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+check_group_selection :: proc(
+	t: ^testing.T,
+	g: ^graph.Graph,
+	s: ^State,
+	group: i32,
+	what: string,
+	loc := #caller_location,
+) {
+	for entry, i in g.groups {
+		want: Role = .Selected if group_in_subtree(g, group, i32(i)) else .None
+		testing.expectf(
+			t,
+			s.group_role[i] == want,
+			"%s: the role of group %q is %v, want %v",
+			what,
+			entry.path,
+			s.group_role[i],
+			want,
+			loc = loc,
+		)
+	}
+	for node, i in g.snap.nodes {
+		want := Role.None
+		if node.kind == .Package && group_in_subtree(g, group, g.group_of[i]) {
+			want = .Selected
+		}
+		testing.expectf(
+			t,
+			s.node_role[i] == want,
+			"%s: the role of %s is %v, want %v",
+			what,
+			node.id,
+			s.node_role[i],
+			want,
+			loc = loc,
+		)
+	}
+	testing.expectf(t, s.home == -1, "%s: the home is %d, want -1", what, s.home, loc = loc)
+}
+
+@(test)
+test_selecting_a_group_selects_its_packages_and_groups :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		for mode in Edge_Mode {
+			s := make_state(&g)
+			defer destroy_state(&s)
+			set_edge_mode(&s, mode)
+			for entry, i in g.groups {
+				select_group(&s, i32(i))
+				testing.expect_value(t, s.selection, Selection{.Group, i32(i)})
+				check_group_selection(t, &g, &s, i32(i), entry.path)
+			}
+		}
+	}
+}
+
+@(test)
+test_selecting_the_root_group_leaves_the_external_packages_alone :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	set_edge_mode(&s, .All)
+
+	root := group_of_path(t, &g, ".")
+	select_group(&s, root)
+	for module_package in ([?]string{"go:example.com/basic", "go:example.com/basic/cmd/tool", "go:example.com/basic/internal/util", "go:example.com/basic/shapes"}) {
+		expect_role(t, &s, module_package, .Selected)
+	}
+	for external in ([?]string{"go:embed", "go:example.com/dep", "go:fmt", "go:strings", "go:unsafe"}) {
+		expect_role(t, &s, external, .None)
+	}
+	testing.expect_value(t, s.group_role[root], Role.Selected)
+	testing.expect_value(t, s.group_role[group_of_path(t, &g, "shapes")], Role.Selected)
+	testing.expect_value(t, s.group_role[group_of_path(t, &g, "")], Role.None)
+
+	// A group of one package selects that package alone.
+	select_group(&s, group_of_path(t, &g, "shapes"))
+	expect_role(t, &s, "go:example.com/basic/shapes", .Selected)
+	expect_role(t, &s, "go:example.com/basic", .None)
+	testing.expect_value(t, s.group_role[root], Role.None)
+}
+
+@(test)
+test_clearing_the_selection_resets_everything :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	set_edge_mode(&s, .All)
+
+	nothing_selected :: proc(t: ^testing.T, s: ^State, what: string, loc := #caller_location) {
+		testing.expect_value(t, s.selection, Selection{.None, -1}, loc = loc)
+		testing.expect_value(t, s.home, -1, loc = loc)
+		for role, i in s.node_role {
+			testing.expectf(
+				t,
+				role == .None,
+				"%s: node %d has the role %v",
+				what,
+				i,
+				role,
+				loc = loc,
+			)
+		}
+		for role, i in s.group_role {
+			testing.expectf(
+				t,
+				role == .None,
+				"%s: group %d has the role %v",
+				what,
+				i,
+				role,
+				loc = loc,
+			)
+		}
+		for highlighted, i in s.edge_highlighted {
+			testing.expectf(t, !highlighted, "%s: edge %d is highlighted", what, i, loc = loc)
+		}
+	}
+	nothing_selected(t, &s, "at the start")
+
+	select_node(&s, node_of(t, &g, "app"))
+	testing.expect(t, s.home >= 0, "a package is selected")
+	clear_selection(&s)
+	nothing_selected(t, &s, "after a package")
+	testing.expect_value(t, s.edge_mode, Edge_Mode.All)
+
+	select_node(&s, node_of(t, &g, "app#Run"))
+	clear_selection(&s)
+	nothing_selected(t, &s, "after a declaration")
+
+	select_group(&s, group_of_path(t, &g, "."))
+	clear_selection(&s)
+	nothing_selected(t, &s, "after a group")
+}
+
+@(test)
+test_a_new_selection_replaces_the_old_one :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	set_edge_mode(&s, .All)
+
+	root := node_of(t, &g, "go:example.com/basic")
+	shapes := node_of(t, &g, "go:example.com/basic/shapes")
+	select_node(&s, root)
+	select_node(&s, shapes)
+	// Nothing of the first selection is left: the shapes package imports dep/sub and is imported by root.
+	expect_role(t, &s, "go:example.com/basic/shapes", .Selected)
+	expect_role(t, &s, "go:example.com/basic", .In)
+	expect_role(t, &s, "go:example.com/dep/sub", .Out)
+	expect_role(t, &s, "go:example.com/basic/cmd/tool", .None)
+	expect_role(t, &s, "go:example.com/basic/internal/util", .None)
+	expect_role(t, &s, "go:fmt", .None)
+
+	// A group after a node: the node's roles are gone, and so is the home.
+	select_group(&s, group_of_path(t, &g, "cmd/tool"))
+	expect_role(t, &s, "go:example.com/basic/cmd/tool", .Selected)
+	expect_role(t, &s, "go:example.com/basic/shapes", .None)
+	expect_role(t, &s, "go:example.com/basic", .None)
+	expect_role(t, &s, "go:example.com/dep/sub", .None)
+	testing.expect_value(t, s.home, -1)
+
+	// A node after a group: the group's roles are gone.
+	select_node(&s, root)
+	for role, i in s.group_role {
+		testing.expectf(t, role == .None, "group %q keeps the role %v", g.groups[i].path, role)
+	}
+	expect_role(t, &s, "go:example.com/basic/cmd/tool", .In)
+}
+
+@(test)
+test_mutual_and_self_imports_resolve_to_one_role :: proc(t: ^testing.T) {
+	lines := `{"type":"node","id":"a","kind":"package","name":"a","dir":"a"}
+{"type":"node","id":"b","kind":"package","name":"b","dir":"b"}
+{"type":"node","id":"c","kind":"package","name":"c","dir":"c"}
+{"type":"node","id":"d","kind":"package","name":"d","dir":"d"}
+{"type":"edge","kind":"imports","source":"a","target":"b","certainty":"established","sites":[{"file":"f.go","line":1,"col":1}]}
+{"type":"edge","kind":"imports","source":"b","target":"a","certainty":"established","sites":[{"file":"f.go","line":1,"col":1}]}
+{"type":"edge","kind":"imports","source":"c","target":"c","certainty":"established","sites":[{"file":"f.go","line":1,"col":1}]}
+{"type":"edge","kind":"imports","source":"c","target":"d","certainty":"established","sites":[{"file":"f.go","line":1,"col":1}]}
+`
+	g, ok := read_stream(t, lines, 4, 4)
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+
+	// b imports a and a imports b: the roles have one value, and In wins.
+	select_node(&s, node_of(t, &g, "a"))
+	expect_role(t, &s, "a", .Selected)
+	expect_role(t, &s, "b", .In)
+	expect_role(t, &s, "c", .None)
+	expect_role(t, &s, "d", .None)
+
+	// c imports itself: it stays Selected, and d is imported.
+	select_node(&s, node_of(t, &g, "c"))
+	expect_role(t, &s, "c", .Selected)
+	expect_role(t, &s, "d", .Out)
+	expect_role(t, &s, "a", .None)
+}
+
+@(test)
+test_a_node_or_group_the_graph_lacks_clears_the_selection :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	set_edge_mode(&s, .All)
+
+	root := node_of(t, &g, "go:example.com/basic")
+	missing_nodes := [?]i32{-1, i32(len(g.snap.nodes)), i32(len(g.snap.nodes)) + 5, min(i32)}
+	for missing in missing_nodes {
+		select_node(&s, root)
+		testing.expect_value(t, s.selection, Selection{.Node, root})
+		select_node(&s, missing)
+		testing.expect_value(t, s.selection, Selection{.None, -1})
+		expect_role(t, &s, "go:example.com/basic", .None)
+		expect_role(t, &s, "go:fmt", .None)
+		testing.expect_value(t, s.home, -1)
+	}
+	missing_groups := [?]i32{-1, i32(len(g.groups)), i32(len(g.groups)) + 5, min(i32)}
+	for missing in missing_groups {
+		select_group(&s, 0)
+		testing.expect_value(t, s.selection, Selection{.Group, 0})
+		select_group(&s, missing)
+		testing.expect_value(t, s.selection, Selection{.None, -1})
+		for role, i in s.group_role {
+			testing.expectf(t, role == .None, "group %d keeps the role %v", i, role)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Cycle 2: the edges that are drawn and the edges that are highlighted.
+
+// The packages of a selection, found by the parent links and the node's
+// package, not by the view: the package of a node, the packages below a group,
+// none for no selection.
+@(private = "file")
+oracle_selection_packages :: proc(g: ^graph.Graph, sel: Selection) -> []i32 {
+	packages := make([dynamic]i32, context.temp_allocator)
+	switch sel.kind {
+	case .None:
+	case .Node:
+		append(&packages, g.package_of[sel.index])
+	case .Group:
+		for node, i in g.snap.nodes {
+			if node.kind == .Package && group_in_subtree(g, sel.index, g.group_of[i]) {
+				append(&packages, i32(i))
+			}
+		}
+	}
+	return packages[:]
+}
+
+// What the rules say about an edge: drawn when it is an imports edge that the
+// edge mode shows, highlighted when it is drawn and the home package is one of
+// its ends.
+@(private = "file")
+oracle_edge :: proc(
+	g: ^graph.Graph,
+	sel: Selection,
+	mode: Edge_Mode,
+	edge: snapshot.Edge,
+) -> (
+	drawn, highlighted: bool,
+) {
+	if edge.kind != .Imports {
+		return
+	}
+	source, target := g.snap.nodes[edge.source], g.snap.nodes[edge.target]
+	switch mode {
+	case .Module:
+		drawn = !source.external && !target.external
+	case .All:
+		drawn = true
+	case .Selection:
+		drawn = slice.contains(oracle_selection_packages(g, sel), edge.source)
+		drawn ||= slice.contains(oracle_selection_packages(g, sel), edge.target)
+	}
+	if sel.kind == .Node {
+		home := g.package_of[sel.index]
+		highlighted = drawn && (edge.source == home || edge.target == home)
+	}
+	return
+}
+
+@(private = "file")
+check_edges :: proc(
+	t: ^testing.T,
+	g: ^graph.Graph,
+	s: ^State,
+	what: string,
+	loc := #caller_location,
+) {
+	if !testing.expectf(
+		t,
+		len(s.edge_drawn) == len(g.snap.edges) && len(s.edge_highlighted) == len(g.snap.edges),
+		"%s: the edge arrays have %d and %d entries for %d edges",
+		what,
+		len(s.edge_drawn),
+		len(s.edge_highlighted),
+		len(g.snap.edges),
+		loc = loc,
+	) {
+		return
+	}
+	for edge, e in g.snap.edges {
+		drawn, highlighted := oracle_edge(g, s.selection, s.edge_mode, edge)
+		testing.expectf(
+			t,
+			s.edge_drawn[e] == drawn && s.edge_highlighted[e] == highlighted,
+			"%s, %v: the %v edge %s -> %s is drawn %v and highlighted %v, want %v and %v",
+			what,
+			s.edge_mode,
+			edge.kind,
+			g.snap.nodes[edge.source].id,
+			g.snap.nodes[edge.target].id if edge.target >= 0 else "(none)",
+			s.edge_drawn[e],
+			s.edge_highlighted[e],
+			drawn,
+			highlighted,
+			loc = loc,
+		)
+	}
+}
+
+// The names "source -> target" of the edges whose flag is set, in edge order.
+@(private = "file")
+edge_names :: proc(g: ^graph.Graph, flags: []bool) -> []string {
+	names := make([dynamic]string, context.temp_allocator)
+	for edge, e in g.snap.edges {
+		if flags[e] {
+			append(
+				&names,
+				fmt.tprintf(
+					"%s -> %s",
+					g.snap.nodes[edge.source].id,
+					g.snap.nodes[edge.target].id,
+				),
+			)
+		}
+	}
+	return names[:]
+}
+
+@(private = "file")
+expect_edge_names :: proc(
+	t: ^testing.T,
+	g: ^graph.Graph,
+	flags: []bool,
+	want: []string,
+	what: string,
+	loc := #caller_location,
+) {
+	got := slice.clone(edge_names(g, flags), context.temp_allocator)
+	expected := slice.clone(want, context.temp_allocator)
+	slice.sort(got)
+	slice.sort(expected)
+	testing.expectf(
+		t,
+		slice.equal(got, expected),
+		"%s:\ngot  %v\nwant %v",
+		what,
+		got,
+		expected,
+		loc = loc,
+	)
+}
+
+@(test)
+test_a_new_state_draws_the_edges_between_module_packages :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		s := make_state(&g)
+		defer destroy_state(&s)
+		testing.expect_value(t, s.edge_mode, Edge_Mode.Module)
+		check_edges(t, &g, &s, rel)
+		drawn := 0
+		for flag in s.edge_drawn {
+			drawn += 1 if flag else 0
+		}
+		testing.expectf(t, drawn > 0, "%s: no edge is drawn at the start", rel)
+		for flag in s.edge_highlighted {
+			testing.expectf(t, !flag, "%s: an edge is highlighted without a selection", rel)
+		}
+	}
+}
+
+@(test)
+test_the_edge_sets_follow_the_edge_mode_and_the_selection :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		for mode in Edge_Mode {
+			s := make_state(&g)
+			defer destroy_state(&s)
+			set_edge_mode(&s, mode)
+			check_edges(t, &g, &s, rel)
+			for node, i in g.snap.nodes {
+				select_node(&s, i32(i))
+				check_edges(t, &g, &s, node.id)
+			}
+			for entry, i in g.groups {
+				select_group(&s, i32(i))
+				check_edges(t, &g, &s, entry.path)
+			}
+			clear_selection(&s)
+			check_edges(t, &g, &s, "cleared")
+			free_all(context.temp_allocator)
+		}
+	}
+}
+
+@(test)
+test_only_imports_edges_are_drawn_or_highlighted :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	calls := 0
+	for edge in g.snap.edges {
+		calls += 1 if edge.kind == .Calls else 0
+	}
+	testing.expect(t, calls > 0, "the fixture has a calls edge")
+	for mode in Edge_Mode {
+		s := make_state(&g)
+		defer destroy_state(&s)
+		set_edge_mode(&s, mode)
+		for id in ([?]string{"app", "app#Run", "app#Server.Start", "app/sub/dir", "ext"}) {
+			select_node(&s, node_of(t, &g, id))
+			for edge, e in g.snap.edges {
+				if edge.kind == .Calls {
+					testing.expectf(
+						t,
+						!s.edge_drawn[e] && !s.edge_highlighted[e],
+						"%v, %s: a calls edge is drawn or highlighted",
+						mode,
+						id,
+					)
+				}
+			}
+		}
+	}
+}
+
+@(test)
+test_the_edges_of_the_selected_package_basic :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+
+	app :: "go:example.com/basic"
+	to_util :: app + " -> " + app + "/internal/util"
+	to_shapes :: app + " -> " + app + "/shapes"
+	tool_to_app :: app + "/cmd/tool -> " + app
+
+	// Module: the three edges between module packages, with no selection and with one.
+	expect_edge_names(t, &g, s.edge_drawn, {to_util, to_shapes, tool_to_app}, "module, none")
+	expect_edge_names(t, &g, s.edge_highlighted, {}, "module, none, highlighted")
+	select_node(&s, node_of(t, &g, app + "/shapes"))
+	expect_edge_names(t, &g, s.edge_drawn, {to_util, to_shapes, tool_to_app}, "module, shapes")
+	expect_edge_names(t, &g, s.edge_highlighted, {to_shapes}, "module, shapes, highlighted")
+	select_node(&s, node_of(t, &g, app))
+	expect_edge_names(
+		t,
+		&g,
+		s.edge_highlighted,
+		{to_util, to_shapes, tool_to_app},
+		"module, app, highlighted",
+	)
+
+	// All: every imports edge is drawn, and the eight edges of the home package are highlighted.
+	set_edge_mode(&s, .All)
+	drawn_count := 0
+	for flag in s.edge_drawn {
+		drawn_count += 1 if flag else 0
+	}
+	testing.expect_value(t, drawn_count, 10)
+	expect_edge_names(
+		t,
+		&g,
+		s.edge_highlighted,
+		{
+			to_util,
+			to_shapes,
+			tool_to_app,
+			app + " -> go:embed",
+			app + " -> go:example.com/dep",
+			app + " -> go:fmt",
+			app + " -> go:strings",
+			app + " -> go:unsafe",
+		},
+		"all, app, highlighted",
+	)
+	select_node(&s, node_of(t, &g, app + "/internal/util"))
+	expect_edge_names(
+		t,
+		&g,
+		s.edge_highlighted,
+		{to_util, app + "/internal/util -> go:strings"},
+		"all, util, highlighted",
+	)
+	// A declaration highlights the edges of its package.
+	select_node(&s, node_of(t, &g, app + "/internal/util#Upper"))
+	expect_edge_names(
+		t,
+		&g,
+		s.edge_highlighted,
+		{to_util, app + "/internal/util -> go:strings"},
+		"all, util#Upper, highlighted",
+	)
+
+	// Selection: only the edges of the selection, drawn and highlighted.
+	set_edge_mode(&s, .Selection)
+	expect_edge_names(
+		t,
+		&g,
+		s.edge_drawn,
+		{to_util, app + "/internal/util -> go:strings"},
+		"selection, util#Upper, drawn",
+	)
+	expect_edge_names(
+		t,
+		&g,
+		s.edge_highlighted,
+		{to_util, app + "/internal/util -> go:strings"},
+		"selection, util#Upper, highlighted",
+	)
+	clear_selection(&s)
+	expect_edge_names(t, &g, s.edge_drawn, {}, "selection, none, drawn")
+	expect_edge_names(t, &g, s.edge_highlighted, {}, "selection, none, highlighted")
+	set_edge_mode(&s, .Module)
+	expect_edge_names(t, &g, s.edge_drawn, {to_util, to_shapes, tool_to_app}, "module again")
+}
+
+@(test)
+test_a_selected_group_draws_the_edges_that_touch_its_packages :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_mode(&s, .Selection)
+
+	app :: "go:example.com/basic"
+	select_group(&s, group_of_path(t, &g, "shapes"))
+	expect_edge_names(
+		t,
+		&g,
+		s.edge_drawn,
+		{app + " -> " + app + "/shapes", app + "/shapes -> go:example.com/dep/sub"},
+		"selection, group shapes, drawn",
+	)
+	// A group has no home package, so nothing is highlighted.
+	expect_edge_names(t, &g, s.edge_highlighted, {}, "selection, group shapes, highlighted")
+
+	// The external group's packages are the selection: their importers' edges are drawn.
+	select_group(&s, group_of_path(t, &g, ""))
+	drawn_count := 0
+	for flag in s.edge_drawn {
+		drawn_count += 1 if flag else 0
+	}
+	// Every imports edge of basic ends in an external package except three.
+	testing.expect_value(t, drawn_count, 7)
+}
+
+// ---------------------------------------------------------------------------
+// Cycle 3: what the camera frames, and clicks.
+
+@(private = "file")
+free_targets :: proc(nodes, groups: []i32) {
+	delete(nodes)
+	delete(groups)
+}
+
+// The package that frame_targets returns for a selected package: the package
+// and the neighbours that the oracle gives a role, sorted.
+@(private = "file")
+oracle_frame_nodes :: proc(g: ^graph.Graph, selected: i32, mode: Edge_Mode) -> []i32 {
+	nodes := make([dynamic]i32, context.temp_allocator)
+	for node, i in g.snap.nodes {
+		if node.kind == .Package && oracle_package_role(g, selected, mode, i32(i)) != .None {
+			append(&nodes, i32(i))
+		}
+	}
+	return nodes[:]
+}
+
+@(private = "file")
+expect_ids :: proc(
+	t: ^testing.T,
+	g: ^graph.Graph,
+	got: []i32,
+	want: []string,
+	what: string,
+	loc := #caller_location,
+) {
+	wanted := make([dynamic]i32, context.temp_allocator)
+	for id in want {
+		append(&wanted, node_of(t, g, id, loc))
+	}
+	slice.sort(wanted[:])
+	testing.expectf(
+		t,
+		slice.equal(got, wanted[:]),
+		"%s: frame_targets gives the nodes %v, want %v",
+		what,
+		got,
+		wanted[:],
+		loc = loc,
+	)
+}
+
+@(test)
+test_a_selected_package_is_framed_with_its_highlighted_neighbours :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+
+	app :: "go:example.com/basic"
+	select_node(&s, node_of(t, &g, app))
+	nodes, groups := frame_targets(&s)
+	expect_ids(
+		t,
+		&g,
+		nodes,
+		{app, app + "/cmd/tool", app + "/internal/util", app + "/shapes"},
+		"module",
+	)
+	testing.expect_value(t, len(groups), 0)
+	free_targets(nodes, groups)
+
+	// The external packages that the package imports are neighbours when the edge mode shows them.
+	set_edge_mode(&s, .All)
+	nodes, groups = frame_targets(&s)
+	expect_ids(
+		t,
+		&g,
+		nodes,
+		{
+			app,
+			app + "/cmd/tool",
+			app + "/internal/util",
+			app + "/shapes",
+			"go:embed",
+			"go:example.com/dep",
+			"go:fmt",
+			"go:strings",
+			"go:unsafe",
+		},
+		"all",
+	)
+	free_targets(nodes, groups)
+
+	// A leaf of the import graph: itself and its importer.
+	select_node(&s, node_of(t, &g, app + "/cmd/tool"))
+	nodes, groups = frame_targets(&s)
+	expect_ids(t, &g, nodes, {app + "/cmd/tool", app}, "tool")
+	free_targets(nodes, groups)
+}
+
+@(test)
+test_every_package_is_framed_as_the_oracle_says :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		for mode in Edge_Mode {
+			s := make_state(&g)
+			defer destroy_state(&s)
+			set_edge_mode(&s, mode)
+			for node, i in g.snap.nodes {
+				if node.kind != .Package {
+					continue
+				}
+				select_node(&s, i32(i))
+				nodes, groups := frame_targets(&s)
+				want := oracle_frame_nodes(&g, i32(i), mode)
+				testing.expectf(
+					t,
+					slice.equal(nodes, want),
+					"%s, %v: the nodes are %v, want %v",
+					node.id,
+					mode,
+					nodes,
+					want,
+				)
+				testing.expectf(t, len(groups) == 0, "%s: the groups are %v", node.id, groups)
+				free_targets(nodes, groups)
+			}
+			free_all(context.temp_allocator)
+		}
+	}
+}
+
+@(test)
+test_a_selected_declaration_is_framed_as_its_package :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+
+	for mode in Edge_Mode {
+		set_edge_mode(&s, mode)
+		for entry in ([?][2]string{{"app#Run", "app"}, {"app#Server", "app"}, {"app#Server.Start", "app"}, {"app#Store.Get", "app"}, {"app/sub/dir#Load", "app/sub/dir"}, {"ext#Client.Do", "ext"}}) {
+			id, want := entry[0], entry[1]
+			select_node(&s, node_of(t, &g, id))
+			nodes, groups := frame_targets(&s)
+			expect_ids(t, &g, nodes, {want}, id)
+			testing.expectf(t, len(groups) == 0, "%s: the groups are %v", id, groups)
+			free_targets(nodes, groups)
+		}
+	}
+}
+
+@(test)
+test_a_selected_group_is_framed_alone :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		s := make_state(&g)
+		defer destroy_state(&s)
+		for entry, i in g.groups {
+			select_group(&s, i32(i))
+			nodes, groups := frame_targets(&s)
+			testing.expectf(t, len(nodes) == 0, "%s: the nodes are %v", entry.path, nodes)
+			testing.expectf(
+				t,
+				len(groups) == 1 && groups[0] == i32(i),
+				"%s: the groups are %v, want [%d]",
+				entry.path,
+				groups,
+				i,
+			)
+			free_targets(nodes, groups)
+		}
+	}
+}
+
+@(test)
+test_without_a_selection_the_root_groups_are_framed :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		s := make_state(&g)
+		defer destroy_state(&s)
+		testing.expectf(t, len(g.roots) > 0, "%s has no root group", rel)
+
+		nodes, groups := frame_targets(&s)
+		testing.expectf(t, len(nodes) == 0, "%s: the nodes are %v", rel, nodes)
+		testing.expectf(
+			t,
+			slice.equal(groups, g.roots),
+			"%s: the groups are %v, want the roots %v",
+			rel,
+			groups,
+			g.roots,
+		)
+		free_targets(nodes, groups)
+
+		// The same after a selection was cleared.
+		select_node(&s, 0)
+		clear_selection(&s)
+		nodes, groups = frame_targets(&s)
+		testing.expectf(t, len(nodes) == 0, "%s: the nodes are %v", rel, nodes)
+		testing.expectf(t, slice.equal(groups, g.roots), "%s: the groups are %v", rel, groups)
+		free_targets(nodes, groups)
+	}
+}
+
+@(test)
+test_an_empty_graph_has_nothing_to_frame :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/minimal.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	nodes, groups := frame_targets(&s)
+	testing.expectf(t, len(nodes) == 0 && len(groups) == 0, "got %v and %v", nodes, groups)
+	free_targets(nodes, groups)
+	// Nothing can be selected in it.
+	select_node(&s, 0)
+	select_group(&s, 0)
+	testing.expect_value(t, s.selection, Selection{.None, -1})
+}
+
+@(test)
+test_a_neighbour_that_is_imported_and_importing_is_framed_once :: proc(t: ^testing.T) {
+	lines := `{"type":"node","id":"a","kind":"package","name":"a","dir":"a"}
+{"type":"node","id":"b","kind":"package","name":"b","dir":"b"}
+{"type":"node","id":"c","kind":"package","name":"c","dir":"c"}
+{"type":"edge","kind":"imports","source":"a","target":"b","certainty":"established","sites":[{"file":"f.go","line":1,"col":1}]}
+{"type":"edge","kind":"imports","source":"a","target":"a","certainty":"established","sites":[{"file":"f.go","line":1,"col":1}]}
+{"type":"edge","kind":"imports","source":"b","target":"a","certainty":"established","sites":[{"file":"f.go","line":1,"col":1}]}
+{"type":"edge","kind":"imports","source":"c","target":"a","certainty":"established","sites":[{"file":"f.go","line":1,"col":1}]}
+`
+	g, ok := read_stream(t, lines, 3, 4)
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+
+	select_node(&s, node_of(t, &g, "a"))
+	nodes, groups := frame_targets(&s)
+	expect_ids(t, &g, nodes, {"a", "b", "c"}, "a, b, and c once each")
+	free_targets(nodes, groups)
+}
+
+@(test)
+test_a_press_and_a_release_within_four_pixels_are_a_click :: proc(t: ^testing.T) {
+	Case :: struct {
+		release: [2]f32,
+		click:   bool,
+	}
+	press := [2]f32{100, 200}
+	cases := [?]Case {
+		{{100, 200}, true},
+		{{103, 200}, true},
+		{{104, 200}, true}, // exactly four pixels
+		{{105, 200}, false}, // five pixels
+		{{96, 200}, true},
+		{{95, 200}, false},
+		{{100, 204}, true},
+		{{100, 205}, false},
+		{{100, 196}, true},
+		{{100, 195}, false},
+		{{103, 203}, false}, // the distance is 4.24, not four pixels along each axis
+		{{102, 202}, true},
+		{{300, 400}, false},
+	}
+	for entry in cases {
+		p: Pointer
+		testing.expect(t, !pointer_update(&p, true, false, press), "the press is not a click")
+		testing.expect(t, p.pressing, "the press is remembered")
+		testing.expect(
+			t,
+			!pointer_update(&p, false, false, entry.release),
+			"holding is not a click",
+		)
+		testing.expectf(
+			t,
+			pointer_update(&p, false, true, entry.release) == entry.click,
+			"press %v, release %v: click should be %v",
+			press,
+			entry.release,
+			entry.click,
+		)
+		testing.expectf(
+			t,
+			!p.pressing,
+			"press %v, release %v: the press is over",
+			press,
+			entry.release,
+		)
+	}
+}
+
+@(test)
+test_a_release_without_a_press_is_not_a_click :: proc(t: ^testing.T) {
+	p: Pointer
+	testing.expect(t, !pointer_update(&p, false, true, {10, 10}), "a release alone is not a click")
+	testing.expect(t, !pointer_update(&p, false, false, {10, 10}), "nothing is not a click")
+	testing.expect(t, !p.pressing)
+
+	// One press gives one click: a second release is not one.
+	testing.expect(t, !pointer_update(&p, true, false, {10, 10}))
+	testing.expect(t, pointer_update(&p, false, true, {10, 10}), "the first release is a click")
+	testing.expect(t, !pointer_update(&p, false, true, {10, 10}), "the second release is not")
+}
+
+@(test)
+test_a_drag_is_not_a_click_and_the_next_click_still_works :: proc(t: ^testing.T) {
+	p: Pointer
+	pointer_update(&p, true, false, {0, 0})
+	// The pointer moves away in steps and is released far from the press.
+	for step in 1 ..= 30 {
+		testing.expect(t, !pointer_update(&p, false, false, {f32(step) * 10, 0}))
+	}
+	testing.expect(t, !pointer_update(&p, false, true, {300, 0}), "a drag is not a click")
+	testing.expect(t, !p.pressing)
+
+	pointer_update(&p, true, false, {50, 50})
+	testing.expect(t, pointer_update(&p, false, true, {51, 50}), "the next click works")
+}
+
+@(test)
+test_a_press_and_a_release_in_one_frame_and_a_lost_release :: proc(t: ^testing.T) {
+	p: Pointer
+	testing.expect(t, pointer_update(&p, true, true, {5, 5}), "a press and a release in one frame")
+	testing.expect(t, !p.pressing)
+
+	// A second press without a release replaces the first one.
+	pointer_update(&p, true, false, {0, 0})
+	pointer_update(&p, true, false, {100, 100})
+	testing.expect(t, pointer_update(&p, false, true, {101, 100}), "the later press counts")
+}
