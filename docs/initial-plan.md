@@ -116,8 +116,8 @@ Auditing a change means comparing the snapshots of two commits. Comparison itsel
 | `graph` | Indexes, queries, search, directory groups, and import layers; aggregation for collapsed groups follows in Phase 3 | Odin |
 | `layout` | Deterministic placement from graph and view state | Odin |
 | `view` | The viewer's state without a window: the selection and its roles, the drawn edges, and the rows of the tree, the details, and the search | Odin |
-| `renderer` | Drawing, camera navigation, hit testing | Odin + raylib |
-| `ui` | Project tree, search, detail panels, display controls | Odin + Dear ImGui |
+| `renderer` | Drawing, camera navigation, hit testing | Odin |
+| `ui` | Project tree, search, detail panels, display controls | Odin |
 | `yggdra` (`core/yggdra`) | The main package: the command line, the analyzer run, the window, and the scripted runs | Odin |
 
 **Dependency rule:** The headless packages stay testable without a display, and the rendering layer stays replaceable. The table in [core.md](core.md#packages) states what each package imports and which window libraries it reaches, and `tools/corecheck` checks the code against it. `view` exists so that the viewer's logic that needs no window is tested without one.

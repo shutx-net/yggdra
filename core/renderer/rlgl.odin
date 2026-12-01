@@ -6,9 +6,9 @@ package renderer
 // nixpkgs' Odin deletes the bundled raylib libraries and patches the raylib binding (its raylib.odin
 // and raygui.odin) to link the system library. The binding's rlgl package (rlgl/rlgl.odin) is not
 // patched: it still names ../linux/libraylib.a, so a package that imports it fails to link.
-// libraylib.so exports the rl* functions, so each one that is used is declared against it, and no
-// package of this repository imports raylib's rlgl package. The signatures are those of
-// include/rlgl.h in the raylib 6.2 that the dev shell provides.
+// libraylib.so exports the rl* functions, so each one that is used is declared against it;
+// tools/corecheck refuses an import of raylib's rlgl package (docs/core.md#packages). The
+// signatures are those of include/rlgl.h in the raylib 6.2 that the dev shell provides.
 
 foreign import raylib_system "system:raylib"
 

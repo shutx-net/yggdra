@@ -3,9 +3,9 @@
 // and which are highlighted, what the camera frames, and whether a press and a release made a
 // click.
 //
-// The package is headless and deterministic. It reads a graph and nothing else: no window, no
-// colors, no coordinates, and no ID, name, or context key is interpreted. Nothing in it recurses
-// over groups, because a snapshot is untrusted and may be deep.
+// The package is deterministic: it decides no colors and no coordinates, and no ID, name, or
+// context key is interpreted. What it may import, and that nothing in it recurses, are rules of
+// docs/core.md#packages, which tools/corecheck checks.
 package view
 
 import "../graph"
