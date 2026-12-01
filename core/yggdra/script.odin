@@ -51,6 +51,8 @@ Target_Kind :: enum {
 	View_Centre, // the middle of the view
 	Switch_2d, // the radio buttons of the left panel
 	Switch_3d,
+	Kind_Imports,
+	Kind_Calls,
 	Mode_All,
 	Left_Panel, // the middle of the left panel
 	Search_Input, // the text input of the left panel
@@ -62,6 +64,7 @@ Target_Kind :: enum {
 	Tree_Group_Arrow, // index: the group; the arrow of its row
 	Detail_Entry, // index: n, the n-th entry row of the details; the middle of its row
 	Detail_Entry_Arrow, // index: n; the arrow of that row
+	Detail_Aggregated_Arrow, // the arrow of the first entry of an aggregate that has another box at its other end
 	Detail_Member, // index: n, the n-th member row of the details
 	Detail_Fact, // index: n, the n-th fact of the selection that links somewhere
 	Tab_Selection, // the tabs of the right panel
@@ -84,6 +87,12 @@ Move_To :: struct {
 
 Click :: struct {
 	target: Target, // Move, press the left button, release it: three frames
+}
+
+// Move, then press and release the left button twice in consecutive frames: five frames, well
+// within the time of a double-click.
+Double_Click :: struct {
+	target: Target,
 }
 
 Press_Key :: struct {
@@ -111,6 +120,7 @@ Type_Text :: struct {
 Input_Op :: union {
 	Move_To,
 	Click,
+	Double_Click,
 	Type_Text,
 	Press_Key,
 	Wheel_At,
@@ -137,6 +147,9 @@ Script :: struct {
 	package_node: i32,
 	declaration:  i32, // -1 when the package has none
 	query:        string,
+	// What the `calls` script works on: `subject` is a declaration, `package_node` its package, and
+	// `container` the type or interface that holds it when it is a method, else -1.
+	container:    i32,
 }
 
 // Builds the script of that name for a graph. error is "" when it worked, else the reason: the
@@ -158,6 +171,8 @@ script_make :: proc(
 		return script_panel(app, allocator)
 	case "tour":
 		return script_tour(app, allocator)
+	case "calls":
+		return script_calls(app, allocator)
 	}
 	return {}, fmt.tprintf("unknown script %q", name)
 }
@@ -265,12 +280,17 @@ save_camera :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	return true, ""
 }
 
-// How many boxes a frame draws: a box for each group and each package.
+// How many boxes a frame draws: a box for each box that the view shows. At the start those are the
+// groups and the packages.
 expected_boxes :: proc(app: ^App) -> int {
-	return app.g.counts.module_packages + app.g.counts.external_packages + len(app.g.groups)
+	count := 0
+	for visible in app.state.shown.visible {
+		count += 1 if visible else 0
+	}
+	return count
 }
 
-// The frame drew every group and package of the layout that the preset shows.
+// The frame drew every box that the view shows, in the layout that the preset shows.
 check_drawn :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	app := env.app
 	if app.r.frame.drawn_boxes != expected_boxes(app) {
@@ -664,8 +684,19 @@ script_pick :: proc(app: ^App, allocator := context.allocator) -> (script: Scrip
 	return {name = "pick", steps = steps[:], subject = subject}, ""
 }
 
-// Back to the start of a view: the preset, no selection, the edge mode Module, and the camera
-// fitted to the whole layout.
+// Puts the expansion back to the start's: every directory expanded and nothing else. Only the boxes
+// that differ are changed, because each change makes the state's boxes and aggregates again.
+reset_expansion :: proc(s: ^view.State) {
+	for expanded, box in s.expanded {
+		_, is_group := graph.box_group(s.g, i32(box))
+		if expanded != is_group {
+			view.set_expanded(s, i32(box), is_group)
+		}
+	}
+}
+
+// Back to the start of a view: the preset, no selection, the edge kind imports, the edge mode
+// Module, nothing expanded below the directories, and the camera fitted to the whole layout.
 reset_view :: proc(
 	env: ^Script_Env,
 	preset: renderer.Camera_Preset,
@@ -676,7 +707,9 @@ reset_view :: proc(
 	app := env.app
 	app.camera.preset = preset
 	view.clear_selection(&app.state)
+	view.set_edge_kind(&app.state, .Imports)
 	view.set_edge_mode(&app.state, .Module)
+	reset_expansion(&app.state)
 	app.r.hovered = -1
 	app.pointer = {}
 	app_frame_selection(app)
@@ -693,12 +726,24 @@ reset_3d :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 
 check_reset :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	app := env.app
-	if app.state.selection.kind != .None || app.state.edge_mode != .Module {
+	if app.state.selection.kind != .None ||
+	   app.state.edge_mode != .Module ||
+	   app.state.edge_kind != .Imports {
 		return false, fmt.tprintf(
-			"the view is not reset: the selection is %v and the edge mode %v",
+			"the view is not reset: the selection is %v, the edge mode %v, and the edge kind %v",
 			app.state.selection,
 			app.state.edge_mode,
+			app.state.edge_kind,
 		)
+	}
+	for expanded, box in app.state.expanded {
+		if _, is_group := graph.box_group(app.g, i32(box)); expanded != is_group {
+			return false, fmt.tprintf(
+				"the view is not reset: the box %d is expanded: %v",
+				box,
+				expanded,
+			)
+		}
 	}
 	return check_drawn(env)
 }
@@ -772,6 +817,9 @@ check_selected :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	// colors are on the subject and its neighbours.
 	boxes := app.r.boxes[renderer.meaning_of(app.camera.preset)]
 	for box, i in boxes {
+		if !view.box_visible(state, i32(i)) {
+			continue // a box that is not shown was not drawn
+		}
 		role := renderer.box_role(state, box)
 		want := renderer.box_fill_color(box.class, role, true)
 		if app.r.frame.fill[i] != want {
@@ -795,6 +843,9 @@ check_selected :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	}
 	seen_out, seen_in := false, false
 	for _, i in boxes {
+		if !view.box_visible(state, i32(i)) {
+			continue
+		}
 		seen_out ||= app.r.frame.fill[i] == renderer.COLOR_OUT
 		seen_in ||= app.r.frame.fill[i] == renderer.COLOR_IN
 	}
@@ -813,6 +864,9 @@ check_cleared :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	}
 	boxes := app.r.boxes[renderer.meaning_of(app.camera.preset)]
 	for box, i in boxes {
+		if !view.box_visible(&app.state, i32(i)) {
+			continue
+		}
 		if app.r.frame.fill[i] != renderer.BASE_COLORS[box.class] {
 			return false, fmt.tprintf(
 				"after clearing, the box %d (%v) was drawn %v, not its own color %v",
@@ -1049,6 +1103,20 @@ expand_ops :: proc(
 			)
 			append(frames, renderer.Input_Frame{mouse_pos = point, buttons_released = {.Left}})
 			pointer^ = point
+		case Double_Click:
+			append(frames, renderer.Input_Frame{mouse_pos = point})
+			for _ in 0 ..< 2 {
+				append(
+					frames,
+					renderer.Input_Frame {
+						mouse_pos = point,
+						buttons_down = {.Left},
+						buttons_pressed = {.Left},
+					},
+				)
+				append(frames, renderer.Input_Frame{mouse_pos = point, buttons_released = {.Left}})
+			}
+			pointer^ = point
 		case Type_Text:
 			for character in operation.text {
 				frame := renderer.Input_Frame {
@@ -1108,6 +1176,8 @@ op_target :: proc(op: Input_Op) -> (target: Target, ok: bool) {
 		return operation.target, true
 	case Click:
 		return operation.target, true
+	case Double_Click:
+		return operation.target, true
 	case Wheel_At:
 		return operation.target, true
 	case Drag_From:
@@ -1143,6 +1213,16 @@ resolve_target :: proc(
 		return rect_centre(app.panels.switch_2d), true, ""
 	case .Switch_3d:
 		return rect_centre(app.panels.switch_3d), true, ""
+	case .Kind_Imports:
+		if app.panels.kind_imports == {} {
+			return {}, false, "the panel recorded no button for the edge kind imports"
+		}
+		return rect_centre(app.panels.kind_imports), true, ""
+	case .Kind_Calls:
+		if app.panels.kind_calls == {} {
+			return {}, false, "the panel recorded no button for the edge kind calls"
+		}
+		return rect_centre(app.panels.kind_calls), true, ""
 	case .Mode_All:
 		return rect_centre(app.panels.mode_all), true, ""
 	case .Left_Panel:
@@ -1185,6 +1265,21 @@ resolve_target :: proc(
 		return detail_target(app, .Entry, target.index, false)
 	case .Detail_Entry_Arrow:
 		return detail_target(app, .Entry, target.index, true)
+	case .Detail_Aggregated_Arrow:
+		// The first entry of an aggregate with a box at its other end, which the details show for
+		// a box that stands for hidden nodes.
+		n := 0
+		for row in app.panels.details.rows {
+			if row.kind != .Entry {
+				continue
+			}
+			entry := app.panels.details.sections[row.section].entries[row.entry]
+			if entry.aggregate >= 0 && (entry.other >= 0 || entry.other_group >= 0) {
+				return detail_target(app, .Entry, n, true)
+			}
+			n += 1
+		}
+		return {}, false, "the details have no entry of an aggregate with another box at its end"
 	case .Detail_Member:
 		return detail_target(app, .Member, target.index, false)
 	case .Detail_Fact:
@@ -1327,7 +1422,8 @@ box_top_point :: proc(app: ^App, box_index: int) -> (point: [2]f32, ok: bool, me
 				continue
 			}
 			origin, direction := renderer.screen_ray(&projector, screen)
-			if renderer.pick_box(boxes, origin, direction) == i32(box_index) {
+			if renderer.pick_box(boxes, origin, direction, app.state.shown.visible) ==
+			   i32(box_index) {
 				return screen, true, ""
 			}
 		}

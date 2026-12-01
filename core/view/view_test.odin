@@ -1233,6 +1233,177 @@ test_a_press_and_a_release_in_one_frame_and_a_lost_release :: proc(t: ^testing.T
 }
 
 // ---------------------------------------------------------------------------
+// Phase 3, phase 6: a double-click is two clicks close in time and in place.
+
+// One frame of the left button, as the renderer feeds it: pointer_update says whether the release
+// was a click, and double_click_update whether that click was the second of a double-click.
+@(private = "file")
+pointer_frame :: proc(
+	p: ^Pointer,
+	pressed, released: bool,
+	pos: [2]f32,
+	dt: f32,
+) -> (
+	clicked, double: bool,
+) {
+	clicked = pointer_update(p, pressed, released, pos)
+	double = double_click_update(p, clicked, pos, dt)
+	return
+}
+
+// A click `wait` seconds after the frame before it: one idle frame of `wait` seconds, then the
+// press and the release in frames of no time, so that the time between two releases is `wait`.
+@(private = "file")
+click_after :: proc(p: ^Pointer, pos: [2]f32, wait: f32) -> (clicked, double: bool) {
+	pointer_frame(p, false, false, pos, wait)
+	pointer_frame(p, true, false, pos, 0)
+	return pointer_frame(p, false, true, pos, 0)
+}
+
+@(test)
+test_two_clicks_close_in_time_and_in_place_are_a_double_click :: proc(t: ^testing.T) {
+	p: Pointer
+	clicked, double := click_after(&p, {100, 100}, 5)
+	testing.expect(t, clicked, "the first click is a click")
+	testing.expect(t, !double, "the first click is not a double-click")
+	clicked, double = click_after(&p, {100, 100}, 1.0 / 60.0)
+	testing.expect(t, clicked, "the second click is a click")
+	testing.expect(t, double, "the second click, a frame later, is a double-click")
+
+	// A pointer that moved a pixel or two between the clicks is still the same place.
+	q: Pointer
+	click_after(&q, {100, 100}, 5)
+	_, double = click_after(&q, {102, 101}, 0.1)
+	testing.expect(t, double, "two pixels away is a double-click")
+
+	// No click at all is no double-click, however often the frames are fed.
+	r: Pointer
+	for _ in 0 ..< 10 {
+		clicked, double = pointer_frame(&r, false, false, {1, 1}, 1.0 / 60.0)
+		testing.expect(t, !clicked && !double, "an idle frame is no click")
+	}
+}
+
+@(test)
+test_the_second_click_must_come_within_the_double_click_time :: proc(t: ^testing.T) {
+	testing.expect_value(t, DOUBLE_CLICK_SECONDS, 0.4)
+	for entry in ([?]struct {
+			wait:   f32,
+			double: bool,
+		}{{0, true}, {0.1, true}, {0.39, true}, {0.41, false}, {1, false}, {30, false}}) {
+		p: Pointer
+		click_after(&p, {50, 50}, 5)
+		_, double := click_after(&p, {50, 50}, entry.wait)
+		testing.expectf(
+			t,
+			double == entry.double,
+			"a second click %v seconds after the first: double-click %v, want %v",
+			entry.wait,
+			double,
+			entry.double,
+		)
+	}
+
+	// A click that comes too late is the first click of the next pair.
+	p: Pointer
+	click_after(&p, {50, 50}, 5)
+	_, double := click_after(&p, {50, 50}, 2)
+	testing.expect(t, !double, "a click after two seconds is single")
+	_, double = click_after(&p, {50, 50}, 0.2)
+	testing.expect(t, double, "and the click after it is its pair")
+}
+
+@(test)
+test_the_time_is_the_sum_of_the_delta_times_of_the_frames_between_the_clicks :: proc(
+	t: ^testing.T,
+) {
+	// 20 frames of 1/60 s are a third of a second: within the time.
+	p: Pointer
+	click_after(&p, {10, 10}, 5)
+	for _ in 0 ..< 20 {
+		pointer_frame(&p, false, false, {10, 10}, 1.0 / 60.0)
+	}
+	_, double := click_after(&p, {10, 10}, 0)
+	testing.expect(t, double, "20 frames of 1/60 s are within 0.4 s")
+
+	// 30 frames are half a second: beyond it.
+	q: Pointer
+	click_after(&q, {10, 10}, 5)
+	for _ in 0 ..< 30 {
+		pointer_frame(&q, false, false, {10, 10}, 1.0 / 60.0)
+	}
+	_, double = click_after(&q, {10, 10}, 0)
+	testing.expect(t, !double, "30 frames of 1/60 s are beyond 0.4 s")
+
+	// A long session does not lose the time: the clock is not a single-precision sum.
+	r: Pointer
+	for _ in 0 ..< 600_000 {
+		double_click_update(&r, false, {0, 0}, 1.0 / 60.0)
+	}
+	click_after(&r, {10, 10}, 0)
+	_, double = click_after(&r, {10, 10}, 0.1)
+	testing.expect(t, double, "a double-click after 10,000 seconds of frames")
+	_, double = click_after(&r, {10, 10}, 0.5)
+	testing.expect(t, !double, "and a slow one after them is not")
+}
+
+@(test)
+test_the_second_click_must_be_within_the_slop_of_the_first :: proc(t: ^testing.T) {
+	for entry in ([?]struct {
+			at:     [2]f32,
+			double: bool,
+		}{{{100, 100}, true}, {{104, 100}, true}, {{100, 96}, true}, {{105, 100}, false}, {{100, 95}, false}, {{103, 103}, false}, {{300, 300}, false}}) {
+		p: Pointer
+		click_after(&p, {100, 100}, 5)
+		_, double := click_after(&p, entry.at, 0.1)
+		testing.expectf(
+			t,
+			double == entry.double,
+			"a second click at %v after one at (100, 100): double-click %v, want %v",
+			entry.at,
+			double,
+			entry.double,
+		)
+	}
+	// The place that counts is the first click's: a click that is too far away starts a new pair.
+	p: Pointer
+	click_after(&p, {100, 100}, 5)
+	_, double := click_after(&p, {200, 100}, 0.1)
+	testing.expect(t, !double, "a click 100 pixels away is single")
+	_, double = click_after(&p, {200, 100}, 0.1)
+	testing.expect(t, double, "and the one next to it is its pair")
+}
+
+@(test)
+test_a_drag_between_two_clicks_makes_them_two_single_clicks :: proc(t: ^testing.T) {
+	p: Pointer
+	click_after(&p, {100, 100}, 5)
+	// A press, a move of 60 pixels, and a release there: a drag, within the time.
+	pointer_frame(&p, true, false, {100, 100}, 0.01)
+	pointer_frame(&p, false, false, {130, 100}, 0.01)
+	clicked, double := pointer_frame(&p, false, true, {160, 100}, 0.01)
+	testing.expect(t, !clicked, "the drag is no click")
+	testing.expect(t, !double, "and no double-click")
+	_, double = click_after(&p, {100, 100}, 0.05)
+	testing.expect(t, !double, "the click after the drag is single, though it is near the first")
+	_, double = click_after(&p, {100, 100}, 0.05)
+	testing.expect(t, double, "and the next one is its pair")
+}
+
+@(test)
+test_a_third_click_starts_a_new_pair :: proc(t: ^testing.T) {
+	p: Pointer
+	_, double := click_after(&p, {20, 20}, 5)
+	testing.expect(t, !double, "click 1")
+	_, double = click_after(&p, {20, 20}, 0.1)
+	testing.expect(t, double, "click 2 is the double-click")
+	_, double = click_after(&p, {20, 20}, 0.1)
+	testing.expect(t, !double, "click 3 is single: a triple-click is not two double-clicks")
+	_, double = click_after(&p, {20, 20}, 0.1)
+	testing.expect(t, double, "click 4 is the double-click of the pair that click 3 began")
+}
+
+// ---------------------------------------------------------------------------
 // Phase 6, cycle 1: the roles and the highlighted edges within n hops.
 
 // How far a walk of `hops` imports edges from `home` reaches, from graph.neighborhood: the

@@ -18,25 +18,28 @@ Row :: struct {
 }
 
 // The project tree: the groups of the graph, below them the packages, below those the declarations,
-// and below a type or an interface its methods. `rows` holds the visible rows in order and is
-// rebuilt only when a row opens or closes. Free it with tree_destroy. It points into the graph, so
-// the graph must outlive it.
+// and below a type or an interface its methods. It is the view's expansion drawn as a list: a row
+// is open when the box of its group or node is expanded in the state, and the rows are the boxes
+// that the state shows, so opening or closing a row shows or hides the boxes below it, and a change
+// of the expansion made anywhere else is a change of the rows. `rows` holds the visible rows in
+// order and is rebuilt only when the expansion changes. Free it with tree_destroy. It points into
+// the graph and the state, so both must outlive it.
 Tree :: struct {
-	g:          ^graph.Graph,
-	open_group: []bool, // per group
-	open_node:  []bool, // per node
-	rows:       [dynamic]Row,
-	seen:       Selection, // the selection that tree_follow last revealed
-	rebuilds:   int, // how many times the rows were built
-	allocator:  mem.Allocator,
+	g:         ^graph.Graph,
+	s:         ^State,
+	rows:      [dynamic]Row,
+	built_for: int, // the State.structure_version that the rows were built for
+	seen:      Selection, // the selection that tree_follow last revealed
+	rebuilds:  int, // how many times the rows were built
+	allocator: mem.Allocator,
 }
 
-// Makes the tree of a graph with every row closed: the rows are the root groups.
-tree_make :: proc(g: ^graph.Graph, allocator := context.allocator) -> (t: Tree) {
+// Makes the tree of a view: the rows are the boxes that the state shows, which at the start are
+// every directory and every package, with every directory open and every package closed.
+tree_make :: proc(g: ^graph.Graph, s: ^State, allocator := context.allocator) -> (t: Tree) {
 	t.g = g
+	t.s = s
 	t.allocator = allocator
-	t.open_group = make([]bool, len(g.groups), allocator)
-	t.open_node = make([]bool, len(g.snap.nodes), allocator)
 	t.rows = make([dynamic]Row, 0, 16, allocator)
 	t.seen = {.None, -1}
 	tree_rebuild(&t)
@@ -44,20 +47,20 @@ tree_make :: proc(g: ^graph.Graph, allocator := context.allocator) -> (t: Tree) 
 }
 
 tree_destroy :: proc(t: ^Tree) {
-	delete(t.open_group, t.allocator)
-	delete(t.open_node, t.allocator)
 	delete(t.rows)
 	t^ = {}
 }
 
-// Builds the visible rows again: the root groups, and below every open row its children, a group's
-// child groups before its packages. It uses a stack of rows still to be placed instead of
-// recursion, because a snapshot is untrusted and its directories may nest as deep as they like.
+// Builds the visible rows again from the state's expansion: the root groups, and below every open
+// row its children, a group's child groups before its packages. It uses a stack of rows still to be
+// placed instead of recursion, because a snapshot is untrusted and its directories may nest as deep
+// as they like.
 @(private)
 tree_rebuild :: proc(t: ^Tree) {
 	g := t.g
 	clear(&t.rows)
 	t.rebuilds += 1
+	t.built_for = t.s.structure_version
 	// The rows that are still to be placed, the next one on top: so each list of children is
 	// pushed last to first.
 	stack := make([dynamic]Row, 0, 64, context.temp_allocator)
@@ -88,6 +91,17 @@ tree_rebuild :: proc(t: ^Tree) {
 	}
 }
 
+// Builds the rows again when the state's expansion changed since they were built, whoever changed
+// it: a double-click on a box, a reveal, or a toggle of a row. The rows do not depend on the
+// selection, the hops, or the edge mode. Returns whether it built them.
+tree_sync :: proc(t: ^Tree) -> bool {
+	if t.built_for == t.s.structure_version {
+		return false
+	}
+	tree_rebuild(t)
+	return true
+}
+
 @(private)
 group_row :: proc(g: ^graph.Graph, group: i32, depth: i32) -> Row {
 	entry := g.groups[group]
@@ -99,25 +113,30 @@ node_row :: proc(g: ^graph.Graph, node: i32, depth: i32) -> Row {
 	return {.Node, node, depth, len(g.children[node]) > 0}
 }
 
+// The box that a row is.
+@(private)
+row_box :: proc(g: ^graph.Graph, row: Row) -> i32 {
+	return(
+		graph.box_of_group(g, row.index) if row.kind == .Group else graph.box_of_node(g, row.index) \
+	)
+}
+
+// Whether the row is open: the box that it is is expanded in the state.
 @(private)
 row_is_open :: proc(t: ^Tree, row: Row) -> bool {
-	return t.open_group[row.index] if row.kind == .Group else t.open_node[row.index]
+	return t.s.expanded[row_box(t.g, row)]
 }
 
-// The open bit of a row's group or node.
-@(private)
-row_open_bit :: proc(t: ^Tree, row: Row) -> ^bool {
-	return &t.open_group[row.index] if row.kind == .Group else &t.open_node[row.index]
-}
-
-// Opens or closes the row, when it has children. Returns whether it did.
+// Opens or closes the row, when it has children: expands or collapses its box in the view, and
+// builds the rows again. Returns whether it did.
 tree_toggle :: proc(t: ^Tree, row: int) -> bool {
 	if row < 0 || row >= len(t.rows) || !t.rows[row].has_children {
 		return false
 	}
-	bit := row_open_bit(t, t.rows[row])
-	bit^ = !bit^
-	tree_rebuild(t)
+	if !toggle_expanded(t.s, row_box(t.g, t.rows[row])) {
+		return false
+	}
+	tree_sync(t)
 	return true
 }
 
@@ -129,22 +148,12 @@ tree_is_open :: proc(t: ^Tree, row: int) -> bool {
 	return row_is_open(t, t.rows[row])
 }
 
-// Opens everything above the selection, so that its row is visible, and returns the index of its
-// row, or -1 when nothing is selected or the graph lacks the selection. The rows are built again
-// only when something was closed.
+// Opens everything above the selection, in the view as in the tree, so that its row is visible and
+// it has a box, and returns the index of its row, or -1 when nothing is selected or the graph lacks
+// the selection. The selection's own row is not opened. The rows are built again only when
+// something was closed.
 tree_reveal :: proc(t: ^Tree, selection: Selection) -> i32 {
 	g := t.g
-	changed := false
-	// Opens a group and the groups above it.
-	open_groups_from :: proc(t: ^Tree, group: i32) -> (changed: bool) {
-		for current := group; current >= 0; current = t.g.groups[current].parent {
-			if !t.open_group[current] {
-				t.open_group[current] = true
-				changed = true
-			}
-		}
-		return
-	}
 	kind: Row_Kind
 	switch selection.kind {
 	case .None:
@@ -154,38 +163,24 @@ tree_reveal :: proc(t: ^Tree, selection: Selection) -> i32 {
 			return -1
 		}
 		kind = .Node
-		// A declaration lies in a package or in a type of a package, so two steps reach the
-		// package, whose group is then opened.
-		current := selection.index
-		for _ in 0 ..< 2 {
-			parent := g.snap.nodes[current].parent
-			if parent < 0 {
-				break
-			}
-			current = parent
-			if !t.open_node[current] {
-				t.open_node[current] = true
-				changed = true
-			}
-		}
-		changed |= open_groups_from(t, g.group_of[current])
+		reveal(t.s, selection.index)
 	case .Group:
 		if selection.index < 0 || int(selection.index) >= len(g.groups) {
 			return -1
 		}
 		kind = .Group
-		changed = open_groups_from(t, g.groups[selection.index].parent)
+		reveal_group(t.s, selection.index)
 	}
-	if changed {
-		tree_rebuild(t)
-	}
+	tree_sync(t)
 	return tree_row_of(t, kind, selection.index)
 }
 
 // Reveals the selection when it is not the one that the tree has revealed already, and returns
 // its row to scroll to; -1 when it is the same selection, or nothing. A selection that the tree's
-// own user made is set in `seen` first, so that the tree does not jump under the pointer.
+// own user made is set in `seen` first, so that the tree does not jump under the pointer. The rows
+// are brought up to date with the state first.
 tree_follow :: proc(t: ^Tree, selection: Selection) -> i32 {
+	tree_sync(t)
 	if selection == t.seen {
 		return -1
 	}

@@ -77,7 +77,7 @@ app_run :: proc(app: ^App, script: Script, has_script: bool) -> int {
 		renderer.measure_text_width,
 	)
 	defer renderer.renderer_destroy(&app.r)
-	ui.panels_make(&app.panels, app.g)
+	ui.panels_make(&app.panels, app.g, &app.state)
 	defer ui.panels_destroy(&app.panels)
 	app.camera = renderer.camera_initial()
 	app.camera.preset = options.preset
@@ -256,7 +256,14 @@ app_frame_selection :: proc(app: ^App) {
 	defer delete(groups)
 	meaning := renderer.meaning_of(app.camera.preset)
 	boxes := app.r.boxes[meaning]
-	bounds := renderer.frame_bounds(app.g, boxes, app.r.extents[meaning], nodes, groups)
+	bounds := renderer.frame_bounds(
+		app.g,
+		boxes,
+		app.r.extents[meaning],
+		nodes,
+		groups,
+		app.state.shown.visible,
+	)
 	defer delete(bounds)
 	renderer.camera_fit_boxes(&app.camera, bounds, app.window, app.rects.view)
 	app.fit_preset = app.camera.preset

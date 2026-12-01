@@ -163,13 +163,14 @@ bin/yggdra help                                                           # the 
 
 ```bash
 timeout 180 bin/yggdra view fixtures/snapshots/golden/basic.jsonl --script panel --out-dir <dir>   # writes the screenshots of the script to <dir>
+timeout 180 bin/yggdra view fixtures/snapshots/golden/calls.jsonl --script calls --out-dir <dir>   # declarations, calls, and expanding and collapsing; needs calls edges
 timeout 180 bin/yggdra open <dir> --script tour --out-dir <dir> -- -goos linux -goarch amd64
 timeout 180 bin/yggdra open <dir> --frames 60 --screenshot <file>.png -- -goos linux -goarch amd64   # draws 60 frames and writes the last one
 timeout 180 bin/yggdra open <dir> --frames 300 --view 3d -- -goos linux -goarch amd64              # the frame time of the 3D view
 env XDG_SESSION_TYPE=x11 timeout 180 bin/yggdra view <file>.jsonl --script tour --out-dir <dir>   # on X11
 ```
 
-- The flags, the scripts, and what each checks are in [core.md](core.md#scripted-runs). `pick` and `tour` need an imports edge between two module packages.
+- The flags, the scripts, and what each checks are in [core.md](core.md#scripted-runs). `pick` and `tour` need an imports edge between two module packages, and `calls` needs a declaration of the module that makes a calls edge, as `fixtures/snapshots/golden/calls.jsonl` and the real snapshots have.
 - `--frames` and `--script` runs ignore the keyboard and the mouse, use a fixed frame time, and do not ask for vsync. They open a window on the desktop for a few seconds. Wrap every such run in `timeout`.
 - Save the standard output and the standard error of a run together (`> <name>.log 2>&1`), because raylib logs to standard output. A run that opened a window ends with `yggdra: frames=<n> mean_frame_ms=<x>`. `grep -h -E 'WARNING|ERROR' <name>.log` finds nothing on X11, and on Wayland only the lines of GLFW error 65548 ([raylib Under Nix](#raylib-under-nix)).
 - Read the screenshots. A script's checks say that the program did what it should, and only the screenshot shows what a user sees.

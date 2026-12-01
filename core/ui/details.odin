@@ -18,6 +18,9 @@ COLOR_LINK :: rl.Color{130, 190, 255, 255}
 COLOR_DIM :: rl.Color{175, 175, 175, 255}
 @(private)
 COLOR_UNRESOLVED :: rl.Color{255, 170, 60, 255}
+// An entry for a call of a method of an interface, whose code the analysis cannot name.
+@(private)
+COLOR_INTERFACE :: rl.Color{190, 150, 255, 255}
 @(private)
 COLOR_ERROR :: rl.Color{255, 120, 100, 255}
 @(private)
@@ -131,7 +134,13 @@ draw_detail_row :: proc(u: ^Ui, g: ^graph.Graph, s: ^view.State, i: int) -> (hit
 		hit = node_row({4, i32(i)}, text, {.Leaf}, color, interactive = false)
 	case .Entry:
 		entry := d.sections[row.section].entries[row.entry]
-		color := COLOR_UNRESOLVED if entry.certainty == .Unresolved else rl.WHITE
+		color := rl.WHITE
+		switch {
+		case entry.class == .Unresolved || entry.certainty == .Unresolved:
+			color = COLOR_UNRESOLVED
+		case entry.class == .Interface:
+			color = COLOR_INTERFACE
+		}
 		hit = node_row({5, i32(i)}, text, {.OpenOnArrow}, color, entry.open)
 		if hit.hovered && entry.other >= 0 {
 			tooltip(g.snap.nodes[entry.other].id)

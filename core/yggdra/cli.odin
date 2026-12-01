@@ -34,7 +34,7 @@ TIMEOUT_SECONDS_MIN :: 1
 TIMEOUT_SECONDS_MAX :: 86400
 
 // The scripts of `view --script`.
-SCRIPT_NAMES :: [?]string{"smoke", "pick", "panel", "tour"}
+SCRIPT_NAMES :: [?]string{"smoke", "pick", "panel", "tour", "calls"}
 
 Command :: enum {
 	None, // nothing was asked for: a usage error
@@ -55,7 +55,7 @@ Flags :: struct {
 	output:      string `usage:"scan: The file to write the snapshot to; required. open: Also write the snapshot to this file."`,
 	frames:      int `usage:"view, open: Draw this many frames, then exit 0. No input reaches the program."`,
 	screenshot:  string `usage:"view, open: Only with --frames: write the last frame to this PNG file."`,
-	script:      string `usage:"view, open: Run a built-in script, then exit 0. Needs --out-dir; not with --frames. Scripts: smoke, pick, panel, tour."`,
+	script:      string `usage:"view, open: Run a built-in script, then exit 0. Needs --out-dir; not with --frames. Scripts: smoke, pick, panel, tour, calls (needs a snapshot with calls edges)."`,
 	out_dir:     string `usage:"view, open: Only with --script: the directory for its screenshots, created if missing."`,
 	width:       int `usage:"view, open: Window width in pixels, 64 to 16384. Default 1280."`,
 	height:      int `usage:"view, open: Window height in pixels, 64 to 16384. Default 800."`,

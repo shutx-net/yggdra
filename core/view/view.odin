@@ -13,6 +13,10 @@ import "../snapshot"
 import "core:mem"
 import "core:slice"
 
+// The kind of edge that the view shows: the snapshot's, which core/renderer and core/ui name
+// through the view and not through the snapshot.
+Edge_Kind :: snapshot.Edge_Kind
+
 // Which aggregated edges of the shown kind the view draws.
 Edge_Mode :: enum {
 	Module, // only edges between boxes of the module (external boxes are hidden)
@@ -52,7 +56,7 @@ State :: struct {
 	g:                     ^graph.Graph,
 	selection:             Selection,
 	edge_mode:             Edge_Mode,
-	edge_kind:             snapshot.Edge_Kind, // the kind of edge that is drawn and walked
+	edge_kind:             Edge_Kind, // the kind of edge that is drawn and walked
 	node_role:             []Role, // per node
 	group_role:            []Role, // per group
 	home:                  i32, // the package of a selected node, or -1
@@ -147,7 +151,7 @@ set_edge_mode :: proc(s: ^State, mode: Edge_Mode) {
 }
 
 // Shows the edges of this kind, and walks them for the roles of the selection.
-set_edge_kind :: proc(s: ^State, kind: snapshot.Edge_Kind) {
+set_edge_kind :: proc(s: ^State, kind: Edge_Kind) {
 	if s.edge_kind == kind {
 		return
 	}
@@ -603,14 +607,19 @@ frame_boxes :: proc(
 // A press and a release that end within this many pixels of where they began make a click.
 CLICK_SLOP :: 4
 
-// The left button's press, kept until its release.
+// The left button's press, kept until its release, and the click before it.
 Pointer :: struct {
-	pressing:  bool,
-	press_pos: [2]f32,
+	pressing:    bool,
+	press_pos:   [2]f32,
+	clock:       f64, // seconds: the sum of the delta times of every frame fed to double_click_update
+	click_time:  f64, // the clock at the last click that may be the first of a double-click
+	click_pos:   [2]f32,
+	click_valid: bool,
 }
 
 // Feeds one frame's state of the left button. Returns true in the frame of the release when the
-// pointer is within CLICK_SLOP pixels of the press.
+// pointer is within CLICK_SLOP pixels of the press. A press that ends in a drag forgets the click
+// before it: the two clicks around a drag are not a double-click.
 pointer_update :: proc(p: ^Pointer, pressed, released: bool, pos: [2]f32) -> (clicked: bool) {
 	if pressed {
 		p.pressing = true
@@ -620,6 +629,34 @@ pointer_update :: proc(p: ^Pointer, pressed, released: bool, pos: [2]f32) -> (cl
 		p.pressing = false
 		moved := pos - p.press_pos
 		clicked = moved.x * moved.x + moved.y * moved.y <= CLICK_SLOP * CLICK_SLOP
+		if !clicked {
+			p.click_valid = false
+		}
 	}
+	return
+}
+
+// Two clicks that come within this many seconds of each other, and within CLICK_SLOP pixels, are a
+// double-click.
+DOUBLE_CLICK_SECONDS :: 0.4
+
+// Feeds one frame, after pointer_update: whether the frame ended a click, where the pointer is, and
+// how many seconds the frame took. Call it for every frame, so that the time between two clicks is
+// the sum of the frames between them. Returns true in the frame of the second click of a pair; the
+// click after it begins a new pair.
+double_click_update :: proc(p: ^Pointer, clicked: bool, pos: [2]f32, dt: f32) -> (double: bool) {
+	p.clock += f64(dt)
+	if !clicked {
+		return false
+	}
+	if p.click_valid {
+		moved := pos - p.click_pos
+		double =
+			p.clock - p.click_time <= DOUBLE_CLICK_SECONDS &&
+			moved.x * moved.x + moved.y * moved.y <= CLICK_SLOP * CLICK_SLOP
+	}
+	// A double-click uses up both clicks. A click that is not one is the first of the next pair.
+	p.click_valid = !double
+	p.click_time, p.click_pos = p.clock, pos
 	return
 }

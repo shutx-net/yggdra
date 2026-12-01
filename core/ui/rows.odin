@@ -122,24 +122,24 @@ tooltip :: proc(text: string) {
 	imgui.SetTooltipUnformatted(strings.clone_to_cstring(text, context.temp_allocator))
 }
 
-// The color that a row of a node is written in: packages and directories in the colors of their
-// boxes, lightened to read on the panel, and the declarations in colors of their own.
+// The color that a row of a node is written in: the color of the node's box, lightened to read on
+// the panel.
 @(private)
 node_text_color :: proc(node: snapshot.Node) -> rl.Color {
+	class: renderer.Box_Class
 	switch node.kind {
 	case .Package:
-		class := renderer.Box_Class.External if node.external else renderer.Box_Class.Package
-		return renderer.mix(renderer.BASE_COLORS[class], rl.WHITE, 0.45)
+		class = .External if node.external else .Package
 	case .Type:
-		return {200, 170, 255, 255}
+		class = .External_Declaration if node.external else .Type
 	case .Interface:
-		return {255, 175, 215, 255}
+		class = .External_Declaration if node.external else .Interface
 	case .Function:
-		return {150, 195, 255, 255}
+		class = .External_Declaration if node.external else .Function
 	case .Method:
-		return {255, 195, 130, 255}
+		class = .External_Declaration if node.external else .Method
 	}
-	return rl.WHITE
+	return renderer.mix(renderer.BASE_COLORS[class], rl.WHITE, 0.45)
 }
 
 @(private)

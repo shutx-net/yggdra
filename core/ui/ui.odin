@@ -96,9 +96,15 @@ Ui :: struct {
 	search_buffer:                         [SEARCH_CAPACITY]u8, // the text of the search input, zero-terminated
 	// A request to the program: frame the camera on the selection, after a click in a list.
 	frame_request:                         bool,
+	// A request to the tree: scroll to this row once, as it does for a selection that was made
+	// elsewhere. A scripted run sets it, because a tree of thousands of rows cannot be reached by
+	// the wheel.
+	scroll_request:                        bool,
+	scroll_row:                            i32,
 	// What the panels recorded in the last frame.
 	left, right, status:                   renderer.Rect, // the Dear ImGui windows as they were placed
 	switch_2d, switch_3d:                  renderer.Rect, // the two radio buttons of the view
+	kind_imports, kind_calls:              renderer.Rect, // the two radio buttons of the edge kind
 	mode_module, mode_all, mode_selection: renderer.Rect, // the three radio buttons of the edge mode
 	hops:                                  [view.HOPS_MAX + 1]renderer.Rect, // the radio buttons of the hops, by number of hops
 	search_input:                          renderer.Rect,
@@ -115,11 +121,12 @@ Ui :: struct {
 	selection_line:                        [256]u8, // what the status bar says about the selection
 }
 
-// Makes the models of the panels for a graph. Call it once, before the first frame, and free them
-// with panels_destroy. The graph must outlive them.
-panels_make :: proc(u: ^Ui, g: ^graph.Graph) {
+// Makes the models of the panels for a graph and the state of its view: the project tree is the
+// state's expansion. Call it once, before the first frame, and free them with panels_destroy. The
+// graph and the state must outlive them, and the state must not move.
+panels_make :: proc(u: ^Ui, g: ^graph.Graph, s: ^view.State) {
 	u.search = view.search_make(g)
-	u.tree = view.tree_make(g)
+	u.tree = view.tree_make(g, s)
 	u.details = view.details_make(g)
 	u.info = view.snapshot_info_make(g)
 }
@@ -186,6 +193,14 @@ colored_text :: proc(color: rl.Color, text: cstring) {
 	imgui.PopStyleColor()
 }
 
+// A paragraph of text in a color, which wraps at the edge of the panel.
+@(private)
+colored_wrapped :: proc(color: rl.Color, text: cstring) {
+	imgui.PushStyleColorImVec4(.Text, to_vec4(color))
+	imgui.TextWrappedUnformatted(text)
+	imgui.PopStyleColor()
+}
+
 // What the status bar and the right panel call a box.
 box_kind_name :: proc(class: renderer.Box_Class) -> string {
 	switch class {
@@ -195,6 +210,16 @@ box_kind_name :: proc(class: renderer.Box_Class) -> string {
 		return "package"
 	case .External:
 		return "external package"
+	case .Type:
+		return "type"
+	case .Interface:
+		return "interface"
+	case .Function:
+		return "function"
+	case .Method:
+		return "method"
+	case .External_Declaration:
+		return "external declaration"
 	}
 	return ""
 }
@@ -251,25 +276,53 @@ draw_view_controls :: proc(u: ^Ui, s: ^view.State, camera: ^renderer.Camera_Stat
 	}
 	u.switch_3d = item_rect()
 
+	// The kind of edge that is drawn and walked: one at a time, so that a pair of boxes has one line
+	// for what they import and none for what they call, and the roles of a selection mean one thing.
+	imgui.TextUnformatted("edge kind")
+	imgui.SameLine()
+	if imgui.RadioButton("imports", s.edge_kind == .Imports) {
+		view.set_edge_kind(s, .Imports)
+	}
+	u.kind_imports = item_rect()
+	imgui.SetItemTooltipUnformatted("show the imports edges between packages")
+	imgui.SameLine()
+	if imgui.RadioButton("calls", s.edge_kind == .Calls) {
+		view.set_edge_kind(s, .Calls)
+	}
+	u.kind_calls = item_rect()
+	imgui.SetItemTooltipUnformatted(
+		"show the calls between declarations, added up between the boxes that are shown",
+	)
+
 	imgui.TextUnformatted("edges")
 	imgui.SameLine()
 	if imgui.RadioButton("module", s.edge_mode == .Module) {
 		view.set_edge_mode(s, .Module)
 	}
 	u.mode_module = item_rect()
-	imgui.SetItemTooltipUnformatted("imports edges between module packages")
+	imgui.SetItemTooltipUnformatted(
+		kind_tip(s, "imports edges between module packages", "calls between boxes of the module"),
+	)
 	imgui.SameLine()
 	if imgui.RadioButton("all", s.edge_mode == .All) {
 		view.set_edge_mode(s, .All)
 	}
 	u.mode_all = item_rect()
-	imgui.SetItemTooltipUnformatted("every imports edge, with the external packages")
+	imgui.SetItemTooltipUnformatted(
+		kind_tip(
+			s,
+			"every imports edge, with the external packages",
+			"every call, with the external packages",
+		),
+	)
 	imgui.SameLine()
 	if imgui.RadioButton("selection", s.edge_mode == .Selection) {
 		view.set_edge_mode(s, .Selection)
 	}
 	u.mode_selection = item_rect()
-	imgui.SetItemTooltipUnformatted("only the imports edges of the selection")
+	imgui.SetItemTooltipUnformatted(
+		kind_tip(s, "only the imports edges of the selection", "only the calls of the selection"),
+	)
 
 	imgui.TextUnformatted("hops")
 	labels := [?]cstring{"1", "2", "3", "4", "5"}
@@ -279,28 +332,54 @@ draw_view_controls :: proc(u: ^Ui, s: ^view.State, camera: ^renderer.Camera_Stat
 			view.set_hops(s, i32(hops))
 		}
 		u.hops[hops] = item_rect()
-		imgui.SetItemTooltipUnformatted("how many imports edges the roles of the selection reach")
+		imgui.SetItemTooltipUnformatted(
+			kind_tip(
+				s,
+				"how many imports edges the roles of the selection reach",
+				"how many calls, added up between the boxes that are shown, the roles of the selection reach",
+			),
+		)
 	}
 }
 
-// What the colors and the keys mean, closed until asked for.
+// The text of a tooltip for the kind of edge that is shown: constants, never a snapshot's text.
+@(private)
+kind_tip :: proc(s: ^view.State, imports, calls: cstring) -> cstring {
+	return imports if s.edge_kind == .Imports else calls
+}
+
+// What the colors, the lines, and the keys mean, closed until asked for.
 @(private)
 draw_legend :: proc() {
 	if imgui.CollapsingHeader("legend and controls") {
-		colored_text(renderer.mix(renderer.BASE_COLORS[.Group], rl.WHITE, 0.45), "directory")
-		colored_text(
-			renderer.mix(renderer.BASE_COLORS[.Package], rl.WHITE, 0.45),
-			"module package",
-		)
-		colored_text(
-			renderer.mix(renderer.BASE_COLORS[.External], rl.WHITE, 0.45),
-			"external package",
-		)
+		light :: proc(class: renderer.Box_Class) -> rl.Color {
+			return renderer.mix(renderer.BASE_COLORS[class], rl.WHITE, 0.45)
+		}
+		colored_text(light(.Group), "directory")
+		colored_text(light(.Package), "module package")
+		colored_text(light(.External), "external package")
+		colored_text(light(.Type), "type")
+		colored_text(light(.Interface), "interface")
+		colored_text(light(.Function), "function")
+		colored_text(light(.Method), "method")
+		colored_text(light(.External_Declaration), "external type, function, or method")
 		colored_text(renderer.COLOR_SELECTION, "selected")
-		colored_text(renderer.COLOR_OUT, "what it imports, and those edges")
-		colored_text(renderer.COLOR_IN, "what imports it, and those edges")
+		colored_wrapped(renderer.COLOR_OUT, "what it imports or calls, and those lines")
+		colored_wrapped(renderer.COLOR_IN, "what imports or calls it, and those lines")
+		colored_wrapped(
+			renderer.COLOR_EDGE,
+			"---- solid line: an import, or a call of a function or a method",
+		)
+		colored_wrapped(
+			renderer.COLOR_EDGE,
+			"-- -- dashed line: a call of a method of an interface, whose code is not known",
+		)
+		colored_wrapped(
+			renderer.COLOR_UNRESOLVED_MARK,
+			"x red cross: calls that have no target (unresolved)",
+		)
 		imgui.TextWrappedUnformatted(
-			"F2 switches between 2D and 3D.\nLeft drag: orbit in 3D, pan in 2D.\nRight or middle drag: pan.\nWheel: zoom.\nClick a box to select it; click nothing to clear.",
+			"F2 switches between 2D and 3D.\nLeft drag: orbit in 3D, pan in 2D.\nRight or middle drag: pan.\nWheel: zoom.\nClick a box to select it; click nothing to clear.\nDouble-click a box to expand it, or to collapse it again.\nThe tree's arrows expand and collapse too.",
 		)
 	}
 }
