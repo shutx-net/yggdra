@@ -16,6 +16,8 @@ func Undefined() int { return notDeclared }
 
 func Twice() {}
 
-func Twice() {}
+func Twice() { Undefined() }
 
 func (r Unknown) Method() {}
+
+func CallsUndefined() { undefinedFunc() }

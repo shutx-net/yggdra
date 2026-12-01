@@ -1,5 +1,6 @@
 {"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.3","goarch":"amd64","goos":"linux","module":"example.com/broken"}}
 {"type":"node","id":"go:example.com/broken","kind":"package","name":"broken","dir":"."}
+{"type":"node","id":"go:example.com/broken#CallsUndefined","kind":"function","name":"CallsUndefined","parent":"go:example.com/broken","loc":{"file":"broken.go","line":23,"col":6}}
 {"type":"node","id":"go:example.com/broken#Dup","kind":"function","name":"Dup","parent":"go:example.com/broken","loc":{"file":"collide.go","line":3,"col":6}}
 {"type":"node","id":"go:example.com/broken#I","kind":"interface","name":"I","parent":"go:example.com/broken","loc":{"file":"collide.go","line":15,"col":6}}
 {"type":"node","id":"go:example.com/broken#I.A","kind":"method","name":"A","parent":"go:example.com/broken#I","loc":{"file":"collide.go","line":15,"col":19}}
@@ -27,6 +28,7 @@
 {"type":"diagnostic","severity":"error","message":"other declaration of Twice","loc":{"file":"broken.go","line":17,"col":6}}
 {"type":"diagnostic","severity":"error","message":"Twice redeclared in this block","loc":{"file":"broken.go","line":19,"col":6}}
 {"type":"diagnostic","severity":"error","message":"undefined: Unknown","loc":{"file":"broken.go","line":21,"col":9}}
+{"type":"diagnostic","severity":"error","message":"undefined: undefinedFunc","loc":{"file":"broken.go","line":23,"col":25}}
 {"type":"diagnostic","severity":"error","message":"other declaration of Dup","loc":{"file":"collide.go","line":3,"col":6}}
 {"type":"diagnostic","severity":"error","message":"Dup redeclared in this block","loc":{"file":"collide.go","line":5,"col":6}}
 {"type":"diagnostic","severity":"error","message":"Dup (function) is not a type","loc":{"file":"collide.go","line":7,"col":7}}
@@ -38,4 +40,4 @@
 {"type":"diagnostic","severity":"error","message":"expected operand, found '}'","loc":{"file":"parseerr/parseerr.go","line":6,"col":22}}
 {"type":"diagnostic","severity":"error","message":"expected ';', found 'EOF'","loc":{"file":"parseerr/parseerr.go","line":6,"col":24}}
 {"type":"diagnostic","severity":"error","message":"expected '}', found 'EOF'","loc":{"file":"parseerr/parseerr.go","line":6,"col":24}}
-{"type":"complete","nodes":15,"edges":3,"diagnostics":21}
+{"type":"complete","nodes":16,"edges":3,"diagnostics":22}

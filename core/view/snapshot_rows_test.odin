@@ -156,7 +156,7 @@ test_a_snapshot_without_errors_is_complete :: proc(t: ^testing.T) {
 	expect_rows_equal(
 		t,
 		info.counts[:3],
-		{{"nodes", "42"}, {"packages", "10 (6 external)"}, {"types", "5"}},
+		{{"nodes", "46"}, {"packages", "10 (6 external)"}, {"types", "5"}},
 		"the first counts of basic",
 	)
 	testing.expect_value(
@@ -268,8 +268,8 @@ test_the_status_bar_texts_of_the_fixtures_count_what_the_snapshot_holds :: proc(
 			"golden/broken.jsonl",
 			{
 				"broken",
-				"incomplete (20 errors)",
-				"15 nodes, 5 packages (2 external), 3 imports, 0 calls, 1 warning",
+				"incomplete (21 errors)",
+				"16 nodes, 5 packages (2 external), 3 imports, 0 calls, 1 warning",
 			},
 		},
 		{
@@ -293,7 +293,7 @@ test_the_status_bar_texts_of_the_fixtures_count_what_the_snapshot_holds :: proc(
 			{
 				"basic",
 				"complete",
-				"42 nodes, 10 packages (6 external), 10 imports, 0 calls, 4 warnings",
+				"46 nodes, 10 packages (6 external), 10 imports, 9 calls, 4 warnings",
 			},
 		},
 	}

@@ -38,9 +38,13 @@
 {"type":"node","id":"go:example.com/basic/shapes#Square.Area","kind":"method","name":"Area","parent":"go:example.com/basic/shapes#Square","loc":{"file":"shapes/shapes.go","line":13,"col":17}}
 {"type":"node","id":"go:example.com/basic/shapes#Square.Perimeter","kind":"method","name":"Perimeter","parent":"go:example.com/basic/shapes#Square","loc":{"file":"shapes/shapes.go","line":16,"col":18}}
 {"type":"node","id":"go:example.com/dep","kind":"package","name":"dep","external":true}
+{"type":"node","id":"go:example.com/dep#Hello","kind":"function","name":"Hello","parent":"go:example.com/dep","external":true}
 {"type":"node","id":"go:example.com/dep/sub","kind":"package","name":"sub","external":true}
 {"type":"node","id":"go:fmt","kind":"package","name":"fmt","external":true}
+{"type":"node","id":"go:fmt#Println","kind":"function","name":"Println","parent":"go:fmt","external":true}
+{"type":"node","id":"go:fmt#Sprint","kind":"function","name":"Sprint","parent":"go:fmt","external":true}
 {"type":"node","id":"go:strings","kind":"package","name":"strings","external":true}
+{"type":"node","id":"go:strings#ToUpper","kind":"function","name":"ToUpper","parent":"go:strings","external":true}
 {"type":"node","id":"go:unsafe","kind":"package","name":"unsafe","external":true}
 {"type":"edge","kind":"imports","source":"go:example.com/basic","target":"go:embed","certainty":"established","sites":[{"file":"extras.go","line":4,"col":4}]}
 {"type":"edge","kind":"imports","source":"go:example.com/basic","target":"go:example.com/basic/internal/util","certainty":"established","sites":[{"file":"basic.go","line":8,"col":2}]}
@@ -49,10 +53,19 @@
 {"type":"edge","kind":"imports","source":"go:example.com/basic","target":"go:fmt","certainty":"established","sites":[{"file":"basic.go","line":5,"col":2},{"file":"basic.go","line":6,"col":4},{"file":"init_other.go","line":3,"col":8}]}
 {"type":"edge","kind":"imports","source":"go:example.com/basic","target":"go:strings","certainty":"established","sites":[{"file":"linedir.go","line":4,"col":8}]}
 {"type":"edge","kind":"imports","source":"go:example.com/basic","target":"go:unsafe","certainty":"established","sites":[{"file":"extras.go","line":5,"col":4}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic#Describe","target":"go:example.com/basic/internal/util#Upper","certainty":"established","sites":[{"file":"basic.go","line":67,"col":28}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic#Describe","target":"go:example.com/dep#Hello","certainty":"established","sites":[{"file":"basic.go","line":67,"col":49}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic#Describe","target":"go:fmt#Sprint","certainty":"established","sites":[{"file":"basic.go","line":67,"col":17}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic#Generated","target":"go:strings#ToUpper","certainty":"established","sites":[{"file":"linedir.go","line":7,"col":49}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic#Map","certainty":"unresolved","sites":[{"file":"basic.go","line":60,"col":23}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic#Pair.String","target":"go:fmt#Sprint","certainty":"established","sites":[{"file":"basic.go","line":51,"col":56}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic#init@init_other.go","target":"go:fmt#Println","certainty":"established","sites":[{"file":"init_other.go","line":5,"col":26}]}
 {"type":"edge","kind":"imports","source":"go:example.com/basic/cmd/tool","target":"go:example.com/basic","certainty":"established","sites":[{"file":"cmd/tool/main.go","line":4,"col":8}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic/cmd/tool#main","target":"go:example.com/basic#Local","certainty":"established","sites":[{"file":"cmd/tool/main.go","line":6,"col":30}]}
 {"type":"edge","kind":"imports","source":"go:example.com/basic/internal/util","target":"go:strings","certainty":"established","sites":[{"file":"internal/util/util.go","line":4,"col":10}]}
+{"type":"edge","kind":"calls","source":"go:example.com/basic/internal/util#Upper","target":"go:strings#ToUpper","certainty":"established","sites":[{"file":"internal/util/util.go","line":7,"col":45}]}
 {"type":"edge","kind":"imports","source":"go:example.com/basic/shapes","target":"go:example.com/dep/sub","certainty":"established","sites":[{"file":"shapes/shapes.go","line":4,"col":8}]}
 {"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"basic_linux.go"}}
 {"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"cgo.go"}}
 {"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"gen.go"}}
-{"type":"complete","nodes":43,"edges":10,"diagnostics":3}
+{"type":"complete","nodes":47,"edges":19,"diagnostics":3}

@@ -1,6 +1,6 @@
 # yggdra — Concept and Technical Design
 
-> **Status:** Phases 0, 1, and 2 are done. The Go analyzer and its fixtures exist, and so do the core and the viewer (`core/`: the snapshot reader, the graph, the layout, analyzer process management, and a raylib and Dear ImGui viewer), the commands `yggdra open`, `scan`, and `view`, the Phase 1 spike (`spikes/phase1-viewer/`, throwaway), the vendored Dear ImGui and its Odin bindings (`third_party/`), and the license (`LICENSE`). The viewer shows the package import graph in 2D and 3D. The interactive path of Phase 2 (a real mouse and keyboard) has not been checked by hand (§9). Declarations and calls are not drawn yet, and the Go analyzer emits no `calls` edges (Phase 3). Phase 1 decided that raylib stays and that the third axis stays, with the import layer as its one meaning (§9). Decisions below are settled for the MVP unless listed as open in §12.  
+> **Status:** Phases 0, 1, and 2 are done. The Go analyzer and its fixtures exist, and so do the core and the viewer (`core/`: the snapshot reader, the graph, the layout, analyzer process management, and a raylib and Dear ImGui viewer), the commands `yggdra open`, `scan`, and `view`, the Phase 1 spike (`spikes/phase1-viewer/`, throwaway), the vendored Dear ImGui and its Odin bindings (`third_party/`), and the license (`LICENSE`). The viewer shows the package import graph in 2D and 3D. The interactive path of Phase 2 (a real mouse and keyboard) has not been checked by hand (§9). Declarations and calls are not drawn yet. The Go analyzer emits `calls` edges with certainty, and external call targets as nodes (Phase 3, first half); the viewer does not draw them. Phase 1 decided that raylib stays and that the third axis stays, with the import layer as its one meaning (§9). Decisions below are settled for the MVP unless listed as open in §12.  
 > **Rules:** This document gives the design and its reasons. The rules an implementation must follow are in [contract.md](contract.md), [go-analyzer.md](go-analyzer.md), and [core.md](core.md), and they win where this document differs.  
 > **Name:** `yggdra` (project and CLI)  
 > **Initial target:** Structural analysis and interactive exploration of Go projects, on Linux  
@@ -336,7 +336,7 @@ The viewer's 3D needs are small: boxes, lines, and text. The spike draws them wi
 
 - Write the v0 contract document ([contract.md](contract.md)). Done.
 - Pin the toolchains (§11). Done.
-- Build a thin Go analyzer that emits packages, `imports` edges, declaration nodes, and diagnostics, deterministically ([go-analyzer.md](go-analyzer.md)). It type-checks, because a declaration's kind depends on its underlying type, but it emits no `calls` edges yet. Done.
+- Build a thin Go analyzer that emits packages, `imports` edges, declaration nodes, and diagnostics, deterministically ([go-analyzer.md](go-analyzer.md)). It type-checks, because a declaration's kind depends on its underlying type, but it emitted no `calls` edges yet (Phase 3 added them). Done.
 - Add a small Go module as a fixture, with a golden snapshot, plus valid and invalid snapshot samples (§11). Done: six fixture modules, five golden snapshots, four valid samples, and 60 invalid samples with their manifest.
 - Generate snapshots of one or two real, mid-sized open-source Go projects for viewer evaluation, and record their names and commits in this document. The snapshots are generated locally and not committed. Done. The two modules below were analyzed with `-goos linux -goarch amd64`, no build tags, and Go 1.27.3:
 
@@ -517,7 +517,7 @@ The spike's median with every node of x/tools drawn was about 12 ms (Phase 1). T
 
 ### Phase 3 — Declarations and Calls
 
-- Extend the Go analyzer to `calls` edges with certainty.
+- Extend the Go analyzer to `calls` edges with certainty. Done: `established` edges to declarations, `unresolved` edges for the calls whose target cannot be named, the targets outside the module as external nodes, and the fixture `fixtures/go/calls` ([go-analyzer.md](go-analyzer.md)).
 - Expand and collapse in the viewer, with aggregated edges derived in the core.
 
 **Completion criterion:** The MVP Definition of Done (§13).

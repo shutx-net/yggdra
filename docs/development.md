@@ -67,8 +67,8 @@ The fixtures are in `fixtures/`:
 
 | Path | Holds |
 | --- | --- |
-| `fixtures/go/<module>` | The modules that the analyzer reads. `dep` and `brokendep` are reached through `replace` directives and are not analyzed by themselves |
-| `fixtures/snapshots/golden` | The analyzer's expected output for those modules, one `<name>.jsonl` each, compared byte for byte |
+| `fixtures/go/<module>` | The modules that the analyzer reads. `dep` and `brokendep` are reached through `replace` directives and are not analyzed by themselves. `calls` has one commented case for each row of the calls table in [go-analyzer.md](go-analyzer.md#how-go-constructs-are-recorded) and for each reading below it |
+| `fixtures/snapshots/golden` | The analyzer's expected output for those modules, one `<name>.jsonl` each (six: `basic`, `basic-windows`, `broken`, `calls`, `toonew`, and `vendored`), compared byte for byte |
 | `fixtures/snapshots/valid` | Streams that every reader must accept. `noncanonical.jsonl` is valid but breaks the canonical form on purpose |
 | `fixtures/snapshots/invalid` | Streams that every reader must reject, each breaking one rule. `manifest.json` gives the expected `rule` and 1-based `line` of each, and the `limits` of the `limit-exceeded` samples |
 
