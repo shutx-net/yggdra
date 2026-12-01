@@ -1,7 +1,7 @@
 # yggdra — Concept and Technical Design
 
-> **Status:** Phases 0 and 1 are done. The Go analyzer and its fixtures exist, and so do the Phase 1 spike (`spikes/phase1-viewer/`, throwaway), the vendored Dear ImGui and its Odin bindings (`third_party/`), and the license (`LICENSE`). The core and the viewer of this design do not exist yet. Phase 1 decided that raylib stays and that the third axis stays, with the import layer as its one meaning (§9). Decisions below are settled for the MVP unless listed as open in §12.  
-> **Rules:** This document gives the design and its reasons. The rules an implementation must follow are in [contract.md](contract.md) and [go-analyzer.md](go-analyzer.md), and they win where this document differs.  
+> **Status:** Phases 0, 1, and 2 are done. The Go analyzer and its fixtures exist, and so do the core and the viewer (`core/`: the snapshot reader, the graph, the layout, analyzer process management, and a raylib and Dear ImGui viewer), the commands `yggdra open`, `scan`, and `view`, the Phase 1 spike (`spikes/phase1-viewer/`, throwaway), the vendored Dear ImGui and its Odin bindings (`third_party/`), and the license (`LICENSE`). The viewer shows the package import graph in 2D and 3D. The interactive path of Phase 2 (a real mouse and keyboard) has not been checked by hand (§9). Declarations and calls are not drawn yet, and the Go analyzer emits no `calls` edges (Phase 3). Phase 1 decided that raylib stays and that the third axis stays, with the import layer as its one meaning (§9). Decisions below are settled for the MVP unless listed as open in §12.  
+> **Rules:** This document gives the design and its reasons. The rules an implementation must follow are in [contract.md](contract.md), [go-analyzer.md](go-analyzer.md), and [core.md](core.md), and they win where this document differs.  
 > **Name:** `yggdra` (project and CLI)  
 > **Initial target:** Structural analysis and interactive exploration of Go projects, on Linux  
 > **Technologies:** Odin, raylib, Dear ImGui, Go  
@@ -59,7 +59,7 @@ Auditing a change means comparing the snapshots of two commits. Comparison itsel
 - Force-directed layout, animation, and visual polish.
 - An in-app source viewer and editor integration (a path and line number are enough).
 - Windows and macOS builds.
-- A renderer abstraction layer (confining raylib imports to two packages is enough, see §3).
+- A renderer abstraction layer (confining raylib imports to `renderer`, `ui`, and the main package is enough, see §3).
 
 **Product**
 
@@ -83,11 +83,14 @@ Auditing a change means comparing the snapshots of two commits. Comparison itsel
       |     Odin Core (headless)    |
       |                             |
       |  plugin    process control  |
-      |  snapshot  read / write     |
-      |  graph     validate, index, |
-      |            query, aggregate |
+      |  snapshot  read, validate,  |
+      |            write            |
+      |  graph     index, query,    |
+      |            aggregate        |
       |  layout    deterministic    |
       |            placement        |
+      |  view      selection, roles,|
+      |            rows (no window) |
       +--------------+--------------+
                      |
                      v
@@ -109,13 +112,15 @@ Auditing a change means comparing the snapshots of two commits. Comparison itsel
 | Go Analyzer | Go-specific loading, type checking, and extraction | Go |
 | Graph contract | Language-independent nodes, edges, and evidence | Versioned JSON Lines records (§6) |
 | `plugin` | Start the analyzer, enforce limits, collect its output | Odin (`core:os` process API) |
-| `snapshot` | Read and write the record stream | Odin |
-| `graph` | Validation, indexes, queries, aggregation for collapsed groups | Odin |
+| `snapshot` | Read, validate, and write the record stream | Odin |
+| `graph` | Indexes, queries, search, directory groups, and import layers; aggregation for collapsed groups follows in Phase 3 | Odin |
 | `layout` | Deterministic placement from graph and view state | Odin |
+| `view` | The viewer's state without a window: the selection and its roles, the drawn edges, and the rows of the tree, the details, and the search | Odin |
 | `renderer` | Drawing, camera navigation, hit testing | Odin + raylib |
 | `ui` | Project tree, search, detail panels, display controls | Odin + Dear ImGui |
+| `yggdra` (`core/yggdra`) | The main package: the command line, the analyzer run, the window, and the scripted runs | Odin |
 
-**Dependency rule:** `plugin`, `snapshot`, `graph`, and `layout` are headless and must not import raylib or ImGui. Only `renderer` and `ui` may. This keeps the headless packages testable without a display and makes the rendering layer replaceable.
+**Dependency rule:** `plugin`, `snapshot`, `graph`, `layout`, and `view` are headless and must not import raylib or ImGui. `renderer` may import raylib, `ui` and the main package both. This keeps the headless packages testable without a display and makes the rendering layer replaceable. [core.md](core.md#packages) lists what each package imports. `view` exists so that the viewer's logic that needs no window is tested without one.
 
 ### Why Odin for the Core?
 
@@ -134,20 +139,23 @@ The Odin core is a native executable. The Go analyzer is a second executable, st
 
 The MVP targets Linux only. NixOS with KDE Plasma is the first test environment, under both Wayland and X11. Other platforms are not built or tested, but the headless packages should not take Linux-only shortcuts where a portable call costs the same.
 
-### Proposed CLI (not implemented)
+### CLI
 
 ```bash
 # Analyze a module and open the viewer
-yggdra open ./my-go-project
+bin/yggdra open <dir> -- -goos linux -goarch amd64
 
 # Analyze and save only
-yggdra scan ./my-go-project --output graph.jsonl
+bin/yggdra scan <dir> --output graph.jsonl -- -goos linux -goarch amd64
 
 # Inspect an existing snapshot offline
-yggdra view graph.jsonl
+bin/yggdra view graph.jsonl
 ```
 
-The core locates the Go analyzer next to its own executable or through an explicit flag. It does not search `PATH` or configuration directories.
+- `open` and `scan` run the Go analyzer on `<dir>`. Everything after `--` goes to the analyzer unchanged, so the core knows none of its flags (§12, question 11). `<dir>` is passed last, as an absolute path.
+- The core locates the Go analyzer in `bin/`, next to its own executable (`bin/go-analyzer`), or through `--analyzer <path>`. It does not search `PATH` or configuration directories.
+- `open` saves no snapshot unless `--output` is given. `scan` exits 0 also when the snapshot has error diagnostics, and its summary line says that the analysis is incomplete (§12, question 13).
+- Exit status 0 is success, 1 a failed analysis, snapshot, or window, 2 a bad command line, 3 a failed check of a script, and 4 the watchdog. The flags, the messages, and the statuses are in [core.md](core.md#the-command-line), and the commands to build and run them in [development.md](development.md#core-and-viewer).
 
 ## 5. Analyzer Integration
 
@@ -185,11 +193,14 @@ Because the analyzer needs nothing but arguments, it can be run and tested by ha
 
 ### Host Responsibilities
 
-- Enforce a timeout and kill the analyzer when it expires.
-- Read stdout and stderr concurrently, so that a full pipe cannot block the analyzer.
-- Never block the UI thread on analysis.
-- Enforce the input limits of the contract ([contract.md](contract.md#limits)).
-- Treat a non-zero exit code, a timeout, or a truncated or invalid stream as a failed analysis. A failed analysis produces no snapshot.
+- Enforce a timeout (600 s by default, `--timeout` changes it) and stop the analyzer when it expires: SIGTERM, then SIGKILL after a grace period of 10 s. The Go analyzer stops its own `go` commands on SIGTERM and SIGINT ([go-analyzer.md](go-analyzer.md#exit-status)). The same sequence stops an analyzer whose output grows past the stream size limit.
+- Read stdout and stderr concurrently, so that a full pipe cannot block the analyzer. One loop polls both pipes. After the analyzer exits, the pipes get one more second to end, because a process that the analyzer started may hold them.
+- Keep the last 64 KiB of stderr and copy it to the user's terminal as text, with control characters made harmless.
+- Run the analysis before the window opens, on the main thread. No UI thread exists while it runs, so none can block, and a failed analysis opens no window.
+- Enforce the input limits of the contract ([contract.md](contract.md#limits)). stdout is kept up to the stream size limit.
+- Treat a non-zero exit code, a timeout, or a truncated or invalid stream as a failed analysis. A failed analysis produces no snapshot. The core does not interpret an exit code other than 0.
+
+[core.md](core.md#running-an-analyzer) has the details and the outcomes.
 
 ### Security
 
@@ -264,6 +275,8 @@ How the analyzer loads a module and what it records is specified in [go-analyzer
 +----------------------------------------------------------+
 ```
 
+Design Phase 2 built this layout without the top bar: the search, the 2D and 3D switch, and the edge modes are at the top of the left panel, above the project tree, and the right panel has a Selection tab and a Snapshot tab ([core.md](core.md#the-viewer)).
+
 ### Essential Interactions
 
 - Orbit, pan, and zoom the camera.
@@ -282,6 +295,8 @@ Showing every node at once does not help anyone understand a large codebase. The
 3. **Detail:** the methods, calls, and sites of a selected declaration.
 
 External packages have no directory. They form a single group until the contract can classify them (§12, question 9).
+
+Design Phase 2 shows the overview level: directory groups and packages as boxes, and `imports` edges as lines. The overview has no `calls` edges to aggregate yet. Declarations have no box. They are reached through the project tree and the details panel, and a selected declaration highlights its package. The single external group stays, and the default edge mode hides the edges that lead to it. Expanding and collapsing, with the intermediate and detail levels, come in Phase 3.
 
 ### Layout
 
@@ -307,13 +322,13 @@ raylib stays. Phase 1 met every fragility criterion for raylib with Dear ImGui i
 Facts checked in November 2026 against Odin `dev-2026-11`, and established by Phase 1:
 
 - `vendor:raylib` binds raylib 6.2 and includes `rlgl` and `raygui`. The upstream distribution bundles prebuilt raylib libraries, but nixpkgs' Odin deletes them and links the system raylib instead. The dev shell therefore links nixpkgs' raylib 6.2, built on nixpkgs' GLFW 3.4 ([development.md](development.md)).
-- `vendor:raylib/rlgl` does not link under nixpkgs' Odin, so the `rlgl` procedures are declared in a `foreign` block against the system raylib, as the spike does in `spikes/phase1-viewer/rlgl.odin`. Nothing imports `vendor:raylib/rlgl`.
+- `vendor:raylib/rlgl` does not link under nixpkgs' Odin, so the `rlgl` procedures are declared in a `foreign` block against the system raylib, as the spike does in `spikes/phase1-viewer/rlgl.odin` and `core/renderer/rlgl.odin` does. Nothing imports `vendor:raylib/rlgl`.
 - GLFW follows `XDG_SESSION_TYPE`. In a Wayland session, `XDG_SESSION_TYPE=x11` runs a program on X11 through XWayland.
 - Dear ImGui is not in `vendor`. The Dear ImGui bindings are the generated sources of `odin-imgui`, vendored with Dear ImGui under `third_party/` and built with the dev shell's `g++`, so neither Python nor clang is needed. `imgui.odin` links libstdc++ instead of libc++, the one change to vendored code ([third_party/README.md](../third_party/README.md)).
-- The `odin-imgui` bindings cover GLFW, SDL2, SDL3, OpenGL 3, and other backends, but **not raylib**. The backend for raylib is written in Odin, on `rlgl` and raylib's input procedures (`spikes/phase1-viewer/imgui_impl_raylib.odin`). Design Phase 2 uses it only as a reference.
+- The `odin-imgui` bindings cover GLFW, SDL2, SDL3, OpenGL 3, and other backends, but **not raylib**. The backend for raylib is written in Odin, on `rlgl` and raylib's input procedures. The spike has the original (`spikes/phase1-viewer/imgui_impl_raylib.odin`), and design Phase 2 ported it to `core/ui/imgui_impl_raylib.odin`.
 - `vendor:microui` and `raygui` exist, but do not cover the trees, tables, and text input this UI needs.
 
-The viewer's 3D needs are small: boxes, lines, and text. The spike draws them with raylib's immediate-mode calls and, with the whole x/tools snapshot drawn, meets the frame-time criterion without instancing (§9).
+The viewer's 3D needs are small: boxes, lines, and text. The spike draws them with raylib's immediate-mode calls and, with the whole x/tools snapshot drawn, meets the frame-time criterion without instancing (§9). `core/renderer` does the same for the groups and the packages.
 
 ## 9. Implementation Sequence
 
@@ -458,12 +473,47 @@ The 95th percentile stays below 13 ms and the maximum at or below 15.6 ms. A `-o
 
 ### Phase 2 — Core and Viewer on the Package Graph
 
-- Headless packages: snapshot reader and validator, graph indexes and queries, layout. Tested without a display.
-- Viewer: camera, picking, selection, search, highlighting, detail panel with sites, in the 2D top-down view and in the 3D view with the import layer (§8).
-- Analyzer process management: start, concurrent pipe reading, timeout, exit code.
-- `open`, `scan`, and `view`.
+- Headless packages: snapshot reader and validator, graph indexes and queries, layout. Tested without a display. Done: `core/snapshot`, `core/graph`, `core/layout`, and `core/view`, the viewer's state without a window.
+- Viewer: camera, picking, selection, search, highlighting, detail panel with sites, in the 2D top-down view and in the 3D view with the import layer (§8). Done: `core/renderer`, `core/ui`, and the window of `core/yggdra`.
+- Analyzer process management: start, concurrent pipe reading, timeout, exit code. Done: `core/plugin`, with a stop sequence, and the Go analyzer stops its `go` commands on SIGTERM and SIGINT.
+- `open`, `scan`, and `view`. Done: `core/yggdra`.
 
-**Completion criterion:** `yggdra open <dir>` shows the package import graph of a real repository.
+[core.md](core.md) has the rules of the packages, and [development.md](development.md#core-and-viewer) the commands.
+
+**Completion criterion:** `yggdra open <dir>` shows the package import graph of a real repository. Met: see Results. The interactive path, with a real mouse and keyboard, is not run by any script, and the project owner's hands-on check of it was not performed (below).
+
+**Results.** The work ran on 2026-12-01, with the tests of each behavior written first. The machine is the one of Phase 1 (AMD Radeon 680M, Mesa 26.3.1, KDE Plasma, 1280 x 800 window, no vsync), with Go 1.27.3 and Odin `dev-2026-11`.
+
+*Conformance.* The reader accepts every sample of `fixtures/snapshots/valid` and `golden` and rejects each of the 60 samples of `invalid` with the rule and the line of `manifest.json`. It reads the two real snapshots in 73 ms (x/tools) and 42 ms (sqlite), validation included, in the test build. `yggdra scan` reproduces the five golden snapshots and the two real snapshots byte for byte: x/tools v0.52.0 (5,361 nodes, 2,213 edges, 0 errors, 31 warnings) and modernc.org/sqlite v1.61.1 (4,653 nodes, 112 edges, 0 errors, 327 warnings), each in about 1 s from the module cache with `GOPROXY=off`. The 281 tests of the seven `odin test` packages pass (snapshot 62, graph 24, layout 20, plugin 15, view 65, renderer 47, yggdra 48), with no leak, and so do the Go tests of the analyzer. A copy of the committed tree made with `git archive` builds with the commands of [development.md](development.md#build) and passes all of them.
+
+*Completion criterion.* `bin/yggdra open <dir> --script tour -- -goos linux -goarch amd64` runs the analyzer, validates its output, opens the viewer, and exits 0 on golang.org/x/tools v0.52.0, modernc.org/sqlite v1.61.1, and golang.org/x/mod v0.42.0, on Wayland and on X11. The screenshots show the package import graph in 2D and in 3D, the selected package in magenta with its importers in cyan and what it imports in orange, and the details panel listing the sites of its imports. `scan` followed by `view` of the saved file gives the same pictures: no pixel differs by more than 12 in a channel. The repository's own `plugins/go-analyzer` is one package with no imports edge between module packages, so `tour` and `pick` refuse it with status 2 and a line that says why. `smoke` runs on it (10 steps, 2D and 3D, `all` edge mode with the 32 imports to external packages), and the first eight steps of `panel` pass, including the details with the sites of its imports.
+
+*Frame time.* The mean frame time of `open` on x/tools over 300 frames at 1280 x 800, without vsync, with the panels and the labels on (limit 16.7 ms):
+
+| View | Wayland | X11 |
+| --- | --- | --- |
+| 2D | 2.39 ms | 2.40 ms |
+| 3D, import layer | 2.07 ms | 1.93 ms |
+
+The spike's median with every node of x/tools drawn was about 12 ms (Phase 1). The viewer draws the 229 groups and the 304 packages as boxes and the 2,213 `imports` edges as lines, and no declarations.
+
+*Platforms.* Wayland is the KDE session as it is, and X11 is XWayland (`XDG_SESSION_TYPE=x11`). raylib's log names `GLFW - Wayland` and `GLFW - X11`. The only `WARNING` lines are the GLFW error 65548 lines of Wayland. Of the 61 screenshots that a Wayland run and its X11 twin wrote, none differs (0.000 % of the pixels differ by more than 12 in a channel).
+
+*Screenshots.* All 21 Wayland screenshots of the `tour` runs on the three repositories were read: the overviews in 2D and 3D, the selected package with its importers and imports, the search that finds it, the details with an entry open to its sites, and the Snapshot tab. So were the `all` edge mode of the analyzer's own module, its details with the sites of its imports, and the `incomplete` status bar of `fixtures/snapshots/valid/all-features.jsonl`. The screenshots of the X11 runs are pixel-identical to those of Wayland, and the `view` run on the saved x/tools scan is pixel-identical to the `open` run.
+
+*Hands-on check by the project owner.* Not performed. The check would cover what no script can: orbit, pan, and zoom with a real mouse, the keys, the panels' scrolling, resizing and closing the window, on Wayland and on X11 ([development.md](development.md#run) has the commands). The project owner was asked for it after the work, and on 2026-12-01 chose to merge without it. The interactive path (real input through `input_from_raylib`, vsync with the 60 FPS target, and closing the window with its button) is therefore verified only by the synthetic input of the scripted runs and by short starts under `timeout`, in which the window opened on the platform that raylib's log names and `timeout` ended it. It stays to be checked by hand. No hands-on result exists, so none is recorded as met and none as a defect.
+
+**Decisions.** The reasons are the project's, as they were when the work was planned.
+
+- **The main package is `core/yggdra`, and the programs go to `bin/`.** `bin/` is ignored by git, and it holds `yggdra` and `go-analyzer`, so the lookup next to the executable (§4) works in development. Packaging is not in scope.
+- **`core/view` is a headless package.** The selection, its roles, the drawn edges, and the rows of the panels are decided without a window, so that they are written test first and run without a display (§11).
+- **The reader has a JSON parser of its own.** `core:encoding/json` accepts trailing commas, leading zeros, and raw control characters, turns a lone surrogate escape into U+FFFD, wraps an integer beyond 64 bits, and reports a repeated key only as an opaque error. Each would accept an invalid stream or report the wrong rule. Where the contract leaves a rule open, the reader's choices are in [core.md](core.md#choices).
+- **The command line uses UNIX-style flags**, as §4's example (`--output`) does.
+- **Only groups and packages are drawn.** Declarations are reached through the panels, and a selected declaration highlights its package. A layout box for a declaration comes with expanding and collapsing in Phase 3.
+- **The analysis runs on the main thread before the window opens.** The viewer has nothing to show before the analysis ends, so no UI thread exists to block, and a failed analysis opens no window. `core/plugin` blocks the caller and has no cancel hook: the core stops an analyzer only when its timeout passes or its output passes the stream size limit.
+- **All external packages stay in one group**, and the default edge mode hides their edges (question 9, below).
+
+*Limits.* The names of boxes that another box hides are drawn over it. The status bar names the box under the pointer one frame late. The built-in font has no glyphs for non-Latin names. A diagnostic row is cut at the panel's edge, with its whole text in a tooltip, and the panels are 280 and 320 pixels wide. The scripts `pick` and `tour` need an imports edge between two module packages, and `panel` fails on a package with a long list of imports ([core.md](core.md#scripted-runs)).
 
 ### Phase 3 — Declarations and Calls
 
@@ -488,17 +538,20 @@ The 95th percentile stays below 13 ms and the maximum at or below 15.6 ms. A `-o
 
 ## 10. Proposed Repository Layout
 
-`docs/`, the Nix flake, `plugins/go-analyzer/`, `fixtures/`, `spikes/`, `third_party/`, and `LICENSE` exist so far. `core/` does not exist yet: Phase 2 builds it fresh, and uses the spike under `spikes/` only as a reference (§9).
+`core/`, `docs/`, the Nix flake, `plugins/go-analyzer/`, `fixtures/`, `spikes/`, `third_party/`, and `LICENSE` exist so far. Phase 2 built `core/` fresh and used the spike under `spikes/` only as a reference (§9). `bin/` holds the built programs and is not in git.
 
 ```text
 yggdra/
-├── core/                     # Odin                                  (Phase 2)
-│   ├── graph/                # Model, validation, indexes, queries   (headless)
-│   ├── snapshot/             # JSON Lines read/write                 (headless)
-│   ├── plugin/               # Analyzer process management           (headless)
+├── core/                     # Odin
+│   ├── snapshot/             # JSON Lines read, validate, write      (headless)
+│   ├── graph/                # Indexes, groups, layers, queries      (headless)
 │   ├── layout/               # Deterministic placement               (headless)
+│   ├── plugin/               # Analyzer process management           (headless)
+│   ├── view/                 # Selection, roles, and rows, no window (headless)
 │   ├── renderer/             # raylib
-│   └── ui/                   # Dear ImGui
+│   ├── ui/                   # Dear ImGui and its raylib backend
+│   └── yggdra/               # Main package: command line, window, scripts
+├── bin/                      # yggdra and go-analyzer, built; not in git
 ├── plugins/
 │   └── go-analyzer/          # Go analyzer
 ├── fixtures/                 # Sample Go module, golden and invalid snapshots
@@ -521,7 +574,7 @@ Tests live next to the code they test.
 - **Invalid samples state why they are invalid.** Each one breaks exactly one rule, and states the line and the name of that rule ([contract.md](contract.md#validation)). A sample that is rejected on another line or for another rule fails the test.
 - **Golden snapshots do not depend on the machine.** The golden tests fix the target platform with flags, and the fixture modules need nothing outside the repository and the Go distribution. A change of the pinned Go version changes `go_version` in every golden snapshot, so they are regenerated in the same change ([go-analyzer.md](go-analyzer.md#tests)).
 - **No JSON Schema file for now.** Nothing in the toolchain would validate against it, so it would drift from the code. The contract is prose plus fixtures until a tool consumes a schema.
-- **GUI verification is isolated.** Everything outside `renderer` and `ui` is tested offline and without a display.
+- **GUI verification is isolated.** The headless packages are tested offline and without a display. The drawing, the panels, and the window are checked by scripted runs that open a window, and the interactive path is left to the project owner's hands-on check, which design Phase 2 did not get (§9, [core.md](core.md#scripted-runs)).
 
 ## 12. Open Questions and Risks
 
@@ -535,11 +588,11 @@ Tests live next to the code they test.
 | 6 | How should test files, several build configurations, and multi-module workspaces enter the model? | After the MVP |
 | 7 | When are `implements` edges and `inferred` candidates worth their noise? | Phase 5 |
 | 8 | Is process isolation enough for the analyzer, or is OS-level confinement needed? | After the MVP |
-| 9 | Should the contract say whether an external package belongs to the standard library, or to which module? External nodes carry only an ID and a name, so the core can neither hide the standard library nor group dependencies by module. | Phase 2 |
+| 9 | Should the contract say whether an external package belongs to the standard library, or to which module? External nodes carry only an ID and a name, so the core can neither hide the standard library nor group dependencies by module. | Phase 3, together with question 10. The project owner decided on 2026-12-01 to defer it. Design Phase 2 works with one external group, and its default edge mode hides the external edges. Grouping the external packages by module pays off once groups can collapse, which Phase 3 brings with question 10 (§8). The contract does not change for it |
 | 10 | How are aggregated edges shown: calls that stay inside one collapsed group, `imports` beside aggregated `calls`, and the unresolved calls of a collapsed node? | Phase 3 |
-| 11 | How does the CLI pass analyzer flags, such as the target platform and build tags, through a core that does not know them? One option is to pass on everything after `--`. | Phase 2 |
-| 12 | What is the analyzer's default timeout, and how are the `go` processes that it started stopped when the core kills it? | Phase 2 |
-| 13 | Does `open` keep a snapshot, and what is the exit status of `scan` when the snapshot has error diagnostics? | Phase 2 |
+| 11 | How does the CLI pass analyzer flags, such as the target platform and build tags, through a core that does not know them? One option is to pass on everything after `--`. | Resolved in Phase 2: everything after the first `--` goes to the analyzer unchanged, so the core knows none of its flags, and `--` is the usual separator for such arguments. `<dir>` comes last and absolute, so that it can never be read as a flag (§4, [core.md](core.md#the-command-line)) |
+| 12 | What is the analyzer's default timeout, and how are the `go` processes that it started stopped when the core kills it? | Resolved in Phase 2: the default timeout is 600 s, the default of `go test`, far above the second or two that real mid-sized modules take (§9, Phase 0). The core sends SIGTERM, then SIGKILL after 10 s, which is longer than the 5 s that `go/packages` waits between interrupting `go list` and killing it. The Go analyzer cancels its `go` commands on SIGTERM and SIGINT. `core:os` has no process-group call, so this cooperation is the stop mechanism. SIGKILL cannot be handled, so processes that an analyzer started can outlive it then (§5, [contract.md](contract.md#process)) |
+| 13 | Does `open` keep a snapshot, and what is the exit status of `scan` when the snapshot has error diagnostics? | Resolved in Phase 2: `open` keeps no snapshot unless `--output` is given, because the MVP has no caches (§2) and writing into the analyzed repository would be intrusive. `scan` exits 0 also with error diagnostics, because such a snapshot is valid ([contract.md](contract.md#diagnostic)) and the viewer shows it as incomplete. The summary line makes the errors visible. A stricter mode may come with CI use (Phase 5) |
 | 14 | What should happen when the `go` command is newer than the Go release the analyzer was built with? In the dev shell both come from the same pin. | Before the analyzer runs outside the dev shell |
 | 15 | How are the Dear ImGui bindings kept in the repository? Upstream's build script needs clang and Python, and generated build artifacts are not committed. | Resolved in Phase 1: vendored copies of Dear ImGui and of the generated bindings of `odin-imgui` in `third_party/`, compiled with the dev shell's `g++`, so neither clang nor Python is needed ([third_party/README.md](../third_party/README.md)) |
 | 16 | Which license does the project use? | Resolved in Phase 1: MIT, in [LICENSE](../LICENSE) |
@@ -575,4 +628,4 @@ Tests live next to the code they test.
 
 ---
 
-**Next concrete step:** Phase 2 — start with the headless snapshot reader and validator under `core/`, tested against the valid and invalid samples in `fixtures/snapshots` (§9).
+**Next concrete step:** Phase 3 — extend the Go analyzer to `calls` edges with certainty, and add expanding and collapsing to the viewer, with the aggregated edges derived in the core. Questions 9 and 10 are decided with it (§9).

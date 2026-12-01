@@ -41,6 +41,7 @@ The Go analyzer is the Go module in `plugins/go-analyzer`. The repository root h
 ```bash
 cd plugins/go-analyzer
 go build                           # writes ./go-analyzer, which .gitignore ignores
+go build -o ../../bin/go-analyzer .  # writes bin/go-analyzer, where yggdra looks for it (needs bin/, see Core and Viewer)
 go test ./...
 go test -count=1 ./...             # the same, ignoring the test cache
 go vet ./...
@@ -69,13 +70,109 @@ The fixtures are in `fixtures/`:
 | `fixtures/snapshots/valid` | Streams that every reader must accept. `noncanonical.jsonl` is valid but breaks the canonical form on purpose |
 | `fixtures/snapshots/invalid` | Streams that every reader must reject, each breaking one rule. `manifest.json` gives the expected `rule` and 1-based `line` of each, and the `limits` of the `limit-exceeded` samples |
 
-- Nothing in the repository validates `valid` and `invalid` yet. The tests of the viewer spike's reader (`spikes/phase1-viewer/model`) read them, but that reader is throwaway and accepts 16 of the 60 invalid samples. The core's validator will ([initial-plan.md, §11](initial-plan.md#11-toolchain-and-testing)).
+- The tests of `core/snapshot` read `valid` and `invalid`: the reader accepts every sample of `valid` and `golden` and rejects each sample of `invalid` with the rule and line of `manifest.json` ([core.md](core.md#the-reader)). The tests of `core/yggdra` compare the analyzer's output with `golden` byte for byte when `YGGDRA_ANALYZER` is set. The tests of the viewer spike's reader (`spikes/phase1-viewer/model`) also read them, but that reader is throwaway and accepts 16 of the 60 invalid samples.
 - The samples are byte-exact: `invalid-utf8.jsonl` holds an invalid UTF-8 byte, and `truncated-no-final-line-feed.jsonl` lacks its final line feed. Do not let an editor or a git attribute (`eol`, `text=auto`) normalize files under `fixtures/`.
 - Do not run `gofmt -w` on `fixtures/go`. `basic/wide.go` is unformatted on purpose, and `broken/parseerr/parseerr.go` does not parse. Every other Go file there is formatted.
 
+## Core and Viewer
+
+The core and the viewer are the Odin packages under `core/`, and `core/yggdra` is the main package that builds the `yggdra` program ([core.md](core.md)). Run these commands from the repository root, inside the dev shell.
+
+### Build
+
+```bash
+sh third_party/build-imgui.sh                                  # builds the Dear ImGui library, once per checkout (see Dear ImGui below)
+mkdir -p bin                                                   # .gitignore ignores bin/
+go -C plugins/go-analyzer build -o ../../bin/go-analyzer .     # writes bin/go-analyzer
+odin build core/yggdra -out:bin/yggdra -vet -strict-style      # writes bin/yggdra
+```
+
+- `yggdra` looks for `go-analyzer` in its own directory, so the two files stay together in `bin/`. `--analyzer <path>` names another build ([core.md](core.md#the-analyzers-location)).
+- The Dear ImGui library is not in git, so the first command comes first. A copy of the tree made with `git archive` builds with these four commands in this order, and passes the tests below.
+
+### Test
+
+```bash
+odin test core/snapshot -vet -strict-style
+odin test core/graph -vet -strict-style
+odin test core/layout -vet -strict-style
+odin test core/plugin -vet -strict-style
+odin test core/view -vet -strict-style
+odin test core/renderer -vet -strict-style
+odin test core/yggdra -vet -strict-style
+```
+
+These tests need no display, and `core/ui` has no tests of its own: the [scripted runs](#scripted-runs) check it. Two environment variables switch on tests that need something outside the repository. Without a variable, the test logs that it was skipped.
+
+| Variable | Used by | Holds |
+| --- | --- | --- |
+| `YGGDRA_REAL_SNAPSHOTS` | `core/snapshot`, `core/graph`, `core/layout` | A directory with `x-tools-v0.52.0.jsonl` and `modernc-sqlite-v1.61.1.jsonl`, the real snapshots of [initial-plan.md §9](initial-plan.md#9-implementation-sequence) |
+| `YGGDRA_ANALYZER` | `core/plugin`, `core/yggdra` | The absolute path of a build of the Go analyzer. The tests then stop the real analyzer with SIGTERM and compare `scan` with the golden snapshots |
+
+```bash
+env YGGDRA_REAL_SNAPSHOTS=<dir> odin test core/snapshot -vet -strict-style
+env YGGDRA_REAL_SNAPSHOTS=<dir> odin test core/graph -vet -strict-style
+env YGGDRA_REAL_SNAPSHOTS=<dir> odin test core/layout -vet -strict-style
+env YGGDRA_ANALYZER="$PWD/bin/go-analyzer" odin test core/plugin -vet -strict-style
+env YGGDRA_ANALYZER="$PWD/bin/go-analyzer" odin test core/yggdra -vet -strict-style
+```
+
+- A test run that fails leaves its executable, named after the package directory, in the working directory. Add `-out:<path outside the repository>` to a run that may fail. A run that passes removes it.
+- `odin test` reports a leak of a test's memory as a `[WARN ]` line and does not fail the test. Search the log for `leak`.
+- The tests run in parallel and none changes the working directory or the environment, so a test that needs a path uses `#directory` or a temporary directory. `core/yggdra`'s analyzer tests need `YGGDRA_ANALYZER` and take about one second more.
+
+### Format
+
+```bash
+odinfmt -w core                                                                                       # formats every .odin file under core/
+for f in $(find core -name '*.odin' | sort); do odinfmt "$f" | cmp -s - "$f" || echo "unformatted: $f"; done   # lists the files that odinfmt would change, and writes nothing
+```
+
+### Run
+
+```bash
+bin/yggdra open <dir> -- -goos linux -goarch amd64                        # analyzes <dir>, then shows its package import graph
+bin/yggdra open <dir> --output <file>.jsonl -- -goos linux -goarch amd64  # also saves the snapshot
+bin/yggdra scan <dir> --output <file>.jsonl -- -goos linux -goarch amd64  # saves the snapshot and opens no window
+bin/yggdra view <file>.jsonl                                              # shows a saved snapshot
+env XDG_SESSION_TYPE=x11 bin/yggdra open <dir> -- -goos linux -goarch amd64   # the same on X11, through XWayland
+bin/yggdra help                                                           # the usage, with every flag
+```
+
+- `<dir>` is a directory inside a Go module. Everything after `--` goes to the Go analyzer unchanged ([go-analyzer.md](go-analyzer.md#command-line)). The commands above fix the platform, so that the snapshot does not depend on the machine.
+- The snapshots in `fixtures/snapshots/golden` are in the repository, so `bin/yggdra view fixtures/snapshots/golden/basic.jsonl` runs on any checkout. `fixtures/snapshots/valid/all-features.jsonl` has error diagnostics and shows as `incomplete`.
+- The two real modules of [initial-plan.md §9](initial-plan.md#9-implementation-sequence) are in the module cache, in `$(go env GOMODCACHE)/golang.org/x/tools@v0.52.0` and `$(go env GOMODCACHE)/modernc.org/sqlite@v1.61.1`. `scan` of each gives that snapshot byte for byte. The analysis takes about a second and uses no network.
+- Without `--frames` and `--script`, the window runs until you close it with its close button, and vsync limits it to 60 frames per second. Escape does not close it. GLFW chooses between Wayland and X11 ([raylib Under Nix](#raylib-under-nix)).
+
+### Scripted Runs
+
+```bash
+timeout 180 bin/yggdra view fixtures/snapshots/golden/basic.jsonl --script panel --out-dir <dir>   # writes the screenshots of the script to <dir>
+timeout 180 bin/yggdra open <dir> --script tour --out-dir <dir> -- -goos linux -goarch amd64
+timeout 180 bin/yggdra open <dir> --frames 60 --screenshot <file>.png -- -goos linux -goarch amd64   # draws 60 frames and writes the last one
+timeout 180 bin/yggdra open <dir> --frames 300 --view 3d -- -goos linux -goarch amd64              # the frame time of the 3D view
+env XDG_SESSION_TYPE=x11 timeout 180 bin/yggdra view <file>.jsonl --script tour --out-dir <dir>   # on X11
+```
+
+- The flags, the scripts, and what each checks are in [core.md](core.md#scripted-runs). `pick` and `tour` need an imports edge between two module packages.
+- `--frames` and `--script` runs ignore the keyboard and the mouse, use a fixed frame time, and do not ask for vsync. They open a window on the desktop for a few seconds. Wrap every such run in `timeout`.
+- Save the standard output and the standard error of a run together (`> <name>.log 2>&1`), because raylib logs to standard output. A run that opened a window ends with `yggdra: frames=<n> mean_frame_ms=<x>`. `grep -h -E 'WARNING|ERROR' <name>.log` finds nothing on X11, and on Wayland only the lines of GLFW error 65548 ([raylib Under Nix](#raylib-under-nix)).
+- Read the screenshots. A script's checks say that the program did what it should, and only the screenshot shows what a user sees.
+
+### Dear ImGui
+
+- Dear ImGui and its Odin bindings are vendored copies in `third_party/`. [third_party/README.md](../third_party/README.md) says where they come from, which files are kept, and what was changed. `core/ui` and `core/yggdra` import the bindings with the relative path `../../third_party/odin-imgui`.
+- The bindings link a static library, which is built from the vendored sources and is not in git. Run `sh third_party/build-imgui.sh` once after a fresh clone, and again after any change under `third_party/`. It takes about half a minute, needs only the shell's `g++` and `ar`, runs from any directory, and writes `third_party/odin-imgui/imgui_linux_x64.a`, which `.gitignore` ignores. Without the library, building `yggdra` fails at the link step.
+- `imgui.odin` links `system:stdc++`, not `system:c++` as upstream does. The dev shell has no libc++, and the library is built with `g++` against libstdc++. This is the one change to a vendored file.
+- At start, `ui_init` creates the Dear ImGui context, switches off its `imgui.ini` and `imgui_log.txt` files, so that nothing is written to the working directory, calls `imgui.CHECKVERSION()`, and logs `imgui: 1.93.0 layout check passed`. A mismatch between the bindings and the library stops the program before that line. At shutdown, the program logs `imgui: textures created=<n> updates=<n> destroyed=<n>`.
+- The backend is [imgui_impl_raylib.odin](../core/ui/imgui_impl_raylib.odin), ported from the spike's [backend](../spikes/phase1-viewer/imgui_impl_raylib.odin). It takes the frame's `Input_Frame`, so a script drives it like the mouse and keyboard, and it draws through the `rlgl` procedures declared in [rlgl.odin](../core/renderer/rlgl.odin) and answers Dear ImGui's texture requests with raylib textures.
+- The backend ends with `rlSetTexture(rlGetTextureIdDefault())`, which gives rlgl's state back as raylib's own shapes expect it. The backend draws with the font atlas as the batch's texture, and `rlSetTexture(0)` does not undo that. Without the call, the first draw call of the next frame keeps the atlas, and a cube or a line that raylib draws without a texture of its own samples it at the texture coordinate that the last Dear ImGui vertex left behind. A snapshot's boxes then came out transparent whenever that coordinate was on a transparent texel (checked: with the call removed, setting the coordinate to the atlas's white pixel made them opaque, and raylib's shapes rectangle did not). This is the one fix of rlgl state that the backend needs (fragility criterion F6 of [initial-plan.md §9](initial-plan.md#9-implementation-sequence)).
+- Each frame goes: input, Dear ImGui's new frame, the panels, `imgui.Render`, the camera, hover and click, the 3D scene, the labels, the Dear ImGui draw, the screenshot, `EndDrawing`. So the screenshots show the panels.
+- While Dear ImGui wants the mouse (the pointer is over a panel, or a click started there), the camera ignores the mouse. While it wants the keyboard (the search input is active), the camera ignores keys. In the search input, Escape returns the text to its value when the input became active and ends the editing, and Enter ends the editing and keeps the text. Neither reaches the program, and Escape never closes it.
+
 ## Viewer Spike
 
-The viewer spike is the Phase 1 spike of [initial-plan.md §9](initial-plan.md#9-implementation-sequence), the Odin package `spikes/phase1-viewer`: a raylib window with a Dear ImGui panel and a viewer of real snapshots in 2d and 3d. Phase 1 is done (raylib stays, and the third axis stays as the import layer), and the spike stays in the repository as the record of its evidence: it is throwaway code, not part of `core/`, and nothing imports it. Design Phase 2 builds `core/` fresh and uses the spike only as a reference. Run these commands from the repository root, inside the dev shell:
+The viewer spike is the Phase 1 spike of [initial-plan.md §9](initial-plan.md#9-implementation-sequence), the Odin package `spikes/phase1-viewer`: a raylib window with a Dear ImGui panel and a viewer of real snapshots in 2d and 3d. Phase 1 is done (raylib stays, and the third axis stays as the import layer), and design Phase 2 is done too: `core/` replaces the spike ([Core and Viewer](#core-and-viewer)). The spike stays in the repository as the record of Phase 1's evidence. It is throwaway code, not part of `core/`, and nothing imports it. Its build and a `-frames` run were checked again in design Phase 2, and the other commands below were last run in Phase 1. Run them from the repository root, inside the dev shell:
 
 ```bash
 sh third_party/build-imgui.sh                                  # builds the Dear ImGui library, once per checkout (see below)
@@ -158,17 +255,14 @@ With `-snapshot`, the viewer shows a real snapshot, to compare a 2d view with a 
 | Arrow of a tree row | Open or close it |
 | F2, 2d/3d in the panel, meaning in the panel | Change the view; the camera frames the selection or the whole layout |
 
-### Dear ImGui
+### Dear ImGui in the Spike
 
-- Dear ImGui and its Odin bindings are vendored copies in `third_party/`. [third_party/README.md](../third_party/README.md) says where they come from, which files are kept, and what was changed. The spike imports the bindings with the relative path `../../third_party/odin-imgui`.
-- The bindings link a static library, which is built from the vendored sources and is not in git. Run `sh third_party/build-imgui.sh` once after a fresh clone, and again after any change under `third_party/`. It takes about half a minute, needs only the shell's `g++` and `ar`, runs from any directory, and writes `third_party/odin-imgui/imgui_linux_x64.a`, which `.gitignore` ignores. Without the library, building the spike fails at the link step.
-- `imgui.odin` links `system:stdc++`, not `system:c++` as upstream does. The dev shell has no libc++, and the library is built with `g++` against libstdc++. This is the one change to a vendored file.
-- At start, the program creates the Dear ImGui context, switches off its `imgui.ini` and `imgui_log.txt` files, so that nothing is written to the working directory, calls `imgui.CHECKVERSION()`, and logs `imgui: 1.93.0 layout check passed`. A mismatch between the bindings and the library stops the program before that line.
-- The backend is [imgui_impl_raylib.odin](../spikes/phase1-viewer/imgui_impl_raylib.odin). It takes the frame's `Input_Frame`, so a script drives it like the mouse and keyboard, and it draws through the `rlgl` procedures declared in `rlgl.odin` and answers Dear ImGui's texture requests with raylib textures. At shutdown, the program logs `imgui: textures created=<n> updates=<n> destroyed=<n>`.
-- The backend ends with `rlSetTexture(rlGetTextureIdDefault())`, which gives rlgl's state back as raylib's own shapes expect it. The backend draws with the font atlas as the batch's texture, and `rlSetTexture(0)` does not undo that. Without the call, the first draw call of the next frame keeps the atlas, and a cube or a line that raylib draws without a texture of its own samples it at the texture coordinate that the last Dear ImGui vertex left behind. A snapshot's boxes then came out transparent whenever that coordinate was on a transparent texel (checked: with the call removed, setting the coordinate to the atlas's white pixel made them opaque, and raylib's shapes rectangle did not). The demo scene was affected too: since the panel was added, its ground grid (the first draw of the frame) was missing from the screenshots, and its boxes happened to sample opaque texels. This is the one fix of rlgl state that the backend needs (fragility criterion F6).
+The vendored library, its build, the context, the backend, and the texture reset are described under [Dear ImGui](#dear-imgui) above. These facts belong to the spike only.
+
+- The spike imports the bindings with the relative path `../../third_party/odin-imgui`. Its backend is [imgui_impl_raylib.odin](../spikes/phase1-viewer/imgui_impl_raylib.odin) and its `rlgl` declarations are in [rlgl.odin](../spikes/phase1-viewer/rlgl.odin), the originals that `core/ui` and `core/renderer` were ported from.
+- The demo scene was affected by the texture state that the backend's reset fixes: since the panel was added, its ground grid (the first draw of the frame) was missing from the screenshots, and its boxes happened to sample opaque texels.
 - Each frame goes: input, Dear ImGui's new frame, the panel, `imgui.Render`, the camera, the 3D scene, the overlay, the Dear ImGui draw, the screenshot, `EndDrawing`. So the screenshots show the panel.
 - The panel is one Dear ImGui window at the left edge, 260 pixels wide and as high as the window. With the demo scene it has a text input that filters the tree by name, a 2d/3d switch, the frame time, and a tree of the demo scene (with a snapshot it is the panel of the previous section): a root, one node per row `r1` to `r6`, and one leaf per box. A filter shows the leaves whose name contains it, case-insensitively, and the rows that hold one, and opens those rows. Clicking a leaf selects its box, which the scene draws brighter with a white outline.
-- While Dear ImGui wants the mouse (the pointer is over the panel, or a click started there), the camera ignores the mouse. While it wants the keyboard (the text input is active), the camera ignores keys. Escape never closes the program. In the text input, Escape returns the text to its value when the input became active and ends the editing, and Enter ends the editing and keeps the text.
 - The `ui` script feeds `Input_Frame`s into the backend and waits a few frames after each injection before it asserts what Dear ImGui and the camera did. In order: click the `r2` node (it is open); click the input and type `r2cx` (no name contains it, so the tree has no row); press Backspace (the text is `r2c` and the tree shows only the six boxes of row 2); press Escape (the program still runs, the input is inactive, and the text is empty again); click the input, type `r2c`, and press Enter (the input is inactive and the text stays); click the leaf `r2c3` (it is selected); turn the wheel over the panel (the camera does not change) and over the scene (it zooms); drag in the scene (the orbit changes); resize the window to 1024 x 640 (the panel lies inside it). It writes `00-start.png` to `09-resized.png`, one after each visible change, and exits 3 with `script: <step> failed: <reason>` when an assertion fails. It cannot test the path from the real keyboard and mouse into raylib, because no input-injection tool exists on this machine.
 - The `-frames` runs put the pointer outside the window, so nothing is hovered.
 
@@ -177,7 +271,7 @@ With `-snapshot`, the viewer shows a real snapshot, to compare a 2d view with a 
 - The upstream Odin distribution bundles prebuilt raylib libraries. nixpkgs' Odin deletes them and links `vendor:raylib` against the system raylib instead. The shell provides nixpkgs' raylib, and the shell's linker wrapper records its store path in the runpath of programs built there, so they run without `LD_LIBRARY_PATH`.
 - nixpkgs' raylib uses nixpkgs' GLFW, which loads the X11, Wayland, and libGL libraries by store path. The GL drivers come from the system. On NixOS they are in `/run/opengl-driver` when `hardware.graphics.enable` is set. On other distributions they are not found without extra setup.
 - nixpkgs' Odin also points `raygui` at a system library, which the shell does not provide. Programs that call no raygui procedures link without it.
-- `vendor:raylib/rlgl` does not link under nixpkgs' Odin. The patch above leaves `rlgl/rlgl.odin` alone, and it still names `../linux/libraylib.a`, which nixpkgs deletes, so a program that imports it fails with `cannot find -l:.../vendor/raylib/rlgl//../linux/libraylib.a`. `libraylib.so` exports the `rl*` procedures, so [rlgl.odin](../spikes/phase1-viewer/rlgl.odin) in the spike declares each one it uses in a `foreign` block against `system:raylib`, with `link_prefix = "rl"`, and nothing imports `vendor:raylib/rlgl`.
+- `vendor:raylib/rlgl` does not link under nixpkgs' Odin. The patch above leaves `rlgl/rlgl.odin` alone, and it still names `../linux/libraylib.a`, which nixpkgs deletes, so a program that imports it fails with `cannot find -l:.../vendor/raylib/rlgl//../linux/libraylib.a`. `libraylib.so` exports the `rl*` procedures, so [rlgl.odin](../core/renderer/rlgl.odin) in `core/renderer` declares each one it uses in a `foreign` block against `system:raylib`, with `link_prefix = "rl"`, and nothing imports `vendor:raylib/rlgl`. The spike's [rlgl.odin](../spikes/phase1-viewer/rlgl.odin) is the original that it was ported from.
 - GLFW chooses between Wayland and X11 when raylib opens its window. GLFW 3.4 follows `XDG_SESSION_TYPE` when the matching `WAYLAND_DISPLAY` or `DISPLAY` is set, and otherwise tries Wayland first. In a Wayland session, `env XDG_SESSION_TYPE=x11` runs a program on X11 through XWayland. Unsetting `WAYLAND_DISPLAY` alone does not, because `libwayland` then connects to `wayland-0` anyway. raylib's INFO line `PLATFORM: DESKTOP (GLFW - <platform>)` names the result. On Wayland, raylib also logs `WARNING: GLFW: Error: 65548` three times at startup, because a Wayland client can neither read nor set its window position.
 - Programs built in the shell refer to store paths. They are for local development, not for distribution.
 

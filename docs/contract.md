@@ -18,6 +18,7 @@ An analyzer is a one-shot command. There is no handshake and no request channel.
 - **stdin** is not used.
 - **Exit status:** `0` means that the stream is complete. Any other status means that the analysis failed, and the core discards whatever was written.
 - **Failures:** A problem in the analyzed source, however large, is a `diagnostic` in a complete stream with status `0`. An analyzer exits with another status only when it cannot write a correct `header` (invalid arguments, no project at `<dir>`, a missing toolchain) or cannot finish its own work (an internal error, a failed write).
+- **Stopping:** The core stops an analyzer that must not finish, because its timeout passed or its stdout grew past the [stream size limit](#limits), with SIGTERM, and with SIGKILL when it is still running after a grace period. An analyzer that receives SIGTERM or SIGINT stops the processes it started and exits with a status other than `0`; the core discards its output. SIGKILL cannot be handled, so processes that an analyzer started can outlive it then.
 
 The core accepts an analysis only when the status is `0` and the stream is valid. How the core enforces timeouts and reads the pipes is described in [initial-plan.md §5](initial-plan.md#5-analyzer-integration).
 

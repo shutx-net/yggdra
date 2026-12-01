@@ -34,7 +34,8 @@ It exits with status `1` when:
 - no `go.mod` is found in `<dir>` or above it, or the `go.mod` cannot be parsed, so the module path is unknown;
 - the module path is not a valid import path, such as an absolute path. The `go` command rejects it too, and the header must not carry it;
 - no `go` command is on `PATH`, or it cannot be started, or one of the `go` commands that run before loading ([The `go` Command](#the-go-command)) fails, other than by rejecting the platform;
-- an internal error occurs, or writing the stream fails.
+- an internal error occurs, or writing the stream fails;
+- it receives SIGINT or SIGTERM ([contract.md](contract.md#process)). It cancels every `go` command that it started: `go/packages` interrupts `go list` and kills it if it is still running 5 seconds later, and the short `go env` and `go list` commands of [The `go` Command](#the-go-command) are killed. It writes nothing to stdout, and the one line on stderr is `go-analyzer: interrupted`. It exits once loading has returned, because parsing and type-checking start no `go` command and are not interrupted; a graph that came out complete is discarded all the same.
 
 With either status, one line on stderr gives the reason, and stdout stays empty unless writing the stream itself failed. The analyzer builds and checks the whole stream before it writes the first byte.
 
@@ -63,6 +64,7 @@ The analyzer uses the first `go` command on `PATH`. It does not pass its own env
 
 - No other variable reaches the `go` command, apart from the question about locations and what `go/packages` adds itself: `PWD` for every command it starts, and `GO111MODULE=off` for its query of the release tags. `GOPRIVATE` and `GONOPROXY` are the reason this is a rule and not a convenience: when either matches a module, `GOPROXY=off` no longer stops the `go` command from fetching that module directly from its version control host.
 - Before loading, the analyzer runs two more `go` commands in this environment. `go env -json GOROOT GOVERSION` gives the `go_version` of the header and the location of the standard library. The second checks that the `go` command supports the `GOOS` and `GOARCH` pair: `go env` accepts any `GOOS`, so the analyzer lists the package `unsafe` with `go list`, run in `GOROOT/src`. Exit status `2` of that command means an unsupported pair; any other failure, such as a build cache that cannot be created, is a failure of the analysis. Running the check inside the analyzed module would turn a `go.mod` that needs a newer Go into a failure, where the contract wants a diagnostic.
+- Every `go` command runs with the analyzer's context, which SIGINT and SIGTERM cancel ([Exit Status](#exit-status)).
 - `-buildvcs=false` keeps the `go` command from running version control tools inside the analyzed repository. It runs `git status` there when it lists packages with export data, which the analyzer never requests ([Loading](#loading)).
 - This behavior was checked in November 2026 with Go 1.27.3. The driver lookup was read in the source of `golang.org/x/tools` v0.52.0.
 
