@@ -192,7 +192,7 @@ sh tools/check.sh                  # from any directory, inside the dev shell
 nix develop -c sh tools/check.sh   # from the repository root, outside the dev shell
 ```
 
-`tools/check.sh` runs every check of this document that needs neither a display nor anything outside the repository and the Go module proxy, and exits with status 1 when any of them fails. It is the one list of what the full check runs. The sections above give each command for running it alone.
+`tools/check.sh` runs every check of this document that needs neither a display nor anything outside the repository and the Go module proxy, and exits with status 1 when any of them fails. It is the one list of what the full check runs, and [CI](#ci) runs it for every pull request and every push to `main`. The sections above give each command for running it alone.
 
 - It runs these steps in this order: `gofmt`, `go-vet`, `go-test`, and `go-mod-tidy` (`gofmt -l`, `go vet`, `go test -count=1`, and `go mod tidy -diff` of the [Go analyzer](#go-analyzer)); `build-imgui`, `go-build`, and `odin-build` (the commands of [Build](#build) in their order); `test-list` (below); `odin-test-<package>`, with the package's path, for each of the eight packages of [Test](#test); `odin-test-core/plugin-analyzer` and `odin-test-core/yggdra-analyzer` (the two `YGGDRA_ANALYZER` runs, with the `bin/go-analyzer` that `go-build` wrote); and `odinfmt` (the loop of [Format](#format)).
 - Three problems that the commands above only print fail the check: a file that `gofmt -l` lists, a file that the format loop lists, and a leak or a bad free in an Odin test. The script passes `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` to every `odin test`. It also passes `-out:` with a temporary directory, so a failed test run leaves no executable in the tree.
@@ -204,6 +204,18 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 - It takes about a minute when the dev shell is already in the Nix store, and the Dear ImGui build is about half of that.
 - It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); or any check of the links in the Markdown files.
 - A change to a command above that the script also runs changes the script in the same change, and a change to the script changes this section.
+
+### CI
+
+[.github/workflows/check.yml](../.github/workflows/check.yml) runs the full check on GitHub Actions for every pull request and every push to `main`. On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, it runs `nix develop -c sh tools/check.sh`. It is the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 5.
+
+- The runner gets the dev shell from cache.nixos.org, about 750 MiB to download and 3 GiB unpacked, and builds nothing. Nothing is cached between runs: not the Nix store, not the Go module cache, and not the Go build cache.
+- The runner has no display and no GPU, which the full check does not need. Its `/bin/sh`, with which the tests of `core/plugin` and `core/yggdra` run their fake analyzers, is dash rather than bash. Those tests passed when run with dash from the pinned nixpkgs.
+- The workflow's token can only read the repository (`permissions: contents: read`), and the checkout keeps no credentials (`persist-credentials: false`). The workflow runs on `pull_request`, never on `pull_request_target`, so a pull request from a fork runs without secrets.
+- A new push to a pull request cancels the check that is still running for it. Every push to `main` is checked. A run stops after 30 minutes.
+- Each action is pinned to the full SHA of the commit of a release tag, with the tag in a comment. To move to another release, `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` gives the tag's object. When its type is `tag`, `gh api repos/<owner>/<repo>/git/tags/<sha>` gives the commit. Change the SHA and the comment together.
+- `cachix/install-nix-action` installs the Nix version that it pins (2.36.0 for v32.1.0), which can differ from the Nix of a local machine.
+- CI runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either. Among those are `nix flake check --all-systems` and any check of the links in the Markdown files. Run them by hand when they apply.
 
 ## Viewer Spike
 
