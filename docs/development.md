@@ -46,6 +46,7 @@ go build -o ../../bin/go-analyzer .  # writes bin/go-analyzer, where yggdra look
 go test ./...
 go test -count=1 ./...             # the same, ignoring the test cache
 go vet ./...
+go mod tidy -diff                  # prints what tidy would change in go.mod and go.sum, and writes nothing
 gofmt -l .                         # lists the files that need formatting
 gofmt -w .                         # formats them
 go test -run TestGolden -update .  # rewrites the golden snapshots
@@ -89,7 +90,7 @@ odin build core/yggdra -out:bin/yggdra -vet -strict-style      # writes bin/yggd
 ```
 
 - `yggdra` looks for `go-analyzer` in its own directory, so the two files stay together in `bin/`. `--analyzer <path>` names another build ([core.md](core.md#the-analyzers-location)).
-- The Dear ImGui library is not in git, so the first command comes first. A copy of the tree made with `git archive` builds with these four commands in this order, and passes the tests below, the rules check among them, and the format check.
+- The Dear ImGui library is not in git, so the first command comes first. A copy of the tree made with `git archive` builds with these four commands in this order, and passes the tests below, the rules check among them, the format check, and the [full check](#full-check).
 
 ### Test
 
@@ -120,7 +121,7 @@ env YGGDRA_ANALYZER="$PWD/bin/go-analyzer" odin test core/yggdra -vet -strict-st
 ```
 
 - A test run that fails leaves its executable, named after the package directory, in the working directory. Add `-out:<path outside the repository>` to a run that may fail. A run that passes removes it.
-- `odin test` reports a leak of a test's memory as a `[WARN ]` line and does not fail the test. Search the log for `leak`.
+- `odin test` reports a leak of a test's memory as a `[WARN ]` line and does not fail the test. Search the log for `leak`. With `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true`, a leak or a bad free fails the test instead; the [full check](#full-check) passes it.
 - The tests run in parallel, so a test that needs a path uses `#directory` or a temporary directory, and the rules check below refuses the procedures that change the working directory or the environment ([core.md](core.md#packages)). `core/yggdra`'s analyzer tests need `YGGDRA_ANALYZER` and take about one second more.
 
 ### Rules Check
@@ -183,6 +184,26 @@ env XDG_SESSION_TYPE=x11 timeout 180 bin/yggdra view <file>.jsonl --script tour 
 - The backend ends with `rlSetTexture(rlGetTextureIdDefault())`, which gives rlgl's state back as raylib's own shapes expect it. The backend draws with the font atlas as the batch's texture, and `rlSetTexture(0)` does not undo that. Without the call, the first draw call of the next frame keeps the atlas, and a cube or a line that raylib draws without a texture of its own samples it at the texture coordinate that the last Dear ImGui vertex left behind. A snapshot's boxes then came out transparent whenever that coordinate was on a transparent texel (checked: with the call removed, setting the coordinate to the atlas's white pixel made them opaque, and raylib's shapes rectangle did not). This is the one fix of rlgl state that the backend needs (fragility criterion F6 of [initial-plan.md §9](initial-plan.md#9-implementation-sequence)).
 - Each frame goes: input, Dear ImGui's new frame, the panels, `imgui.Render`, the camera, hover and click, the 3D scene, the labels, the Dear ImGui draw, the screenshot, `EndDrawing`. So the screenshots show the panels.
 - While Dear ImGui wants the mouse (the pointer is over a panel, or a click started there), the camera ignores the mouse. While it wants the keyboard (the search input is active), the camera ignores keys. In the search input, Escape returns the text to its value when the input became active and ends the editing, and Enter ends the editing and keeps the text. Neither reaches the program, and Escape never closes it.
+
+## Full Check
+
+```bash
+sh tools/check.sh                  # from any directory, inside the dev shell
+nix develop -c sh tools/check.sh   # from the repository root, outside the dev shell
+```
+
+`tools/check.sh` runs every check of this document that needs neither a display nor anything outside the repository and the Go module proxy, and exits with status 1 when any of them fails. It is the one list of what the full check runs. The sections above give each command for running it alone.
+
+- It runs these steps in this order: `gofmt`, `go-vet`, `go-test`, and `go-mod-tidy` (`gofmt -l`, `go vet`, `go test -count=1`, and `go mod tidy -diff` of the [Go analyzer](#go-analyzer)); `build-imgui`, `go-build`, and `odin-build` (the commands of [Build](#build) in their order); `test-list` (below); `odin-test-<package>`, with the package's path, for each of the eight packages of [Test](#test); `odin-test-core/plugin-analyzer` and `odin-test-core/yggdra-analyzer` (the two `YGGDRA_ANALYZER` runs, with the `bin/go-analyzer` that `go-build` wrote); and `odinfmt` (the loop of [Format](#format)).
+- Three problems that the commands above only print fail the check: a file that `gofmt -l` lists, a file that the format loop lists, and a leak or a bad free in an Odin test. The script passes `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` to every `odin test`. It also passes `-out:` with a temporary directory, so a failed test run leaves no executable in the tree.
+- `test-list` fails when a directory under `core/` or `tools/` holds a `_test.odin` file and is not in the script's list of packages, because the tests of such a package would never run. A package that gets tests is added to the script and to [Test](#test) in the same change.
+- It keeps going after a failure. For each step it prints `check.sh: == <step>`, then `check.sh: ok <step> (<n>s)` or `check.sh: FAILED <step> (<n>s)`. The last line is `check.sh: all checks passed`, or `check.sh: failed:` followed by every failed step. A step that needs a failed one fails too, like the tests after a failed build.
+- Outside the dev shell it stops before the first step with `check.sh: <tool> not found; run this inside the dev shell: nix develop -c sh tools/check.sh`, naming the first of `go`, `gofmt`, `odin`, `odinfmt`, and `g++` that is missing.
+- It writes what Build writes (`bin/go-analyzer`, `bin/yggdra`, and the Dear ImGui library, which `.gitignore` ignores) and everything else to a temporary directory that it removes. It needs no git, so it runs in a copy made by `git archive` too.
+- It uses the network only as [Go Analyzer](#go-analyzer) says: the module proxy, for the analyzer's dependencies and for `go-cmp`, which `go mod tidy -diff` needs.
+- It takes about a minute when the dev shell is already in the Nix store, and the Dear ImGui build is about half of that.
+- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); or any check of the links in the Markdown files.
+- A change to a command above that the script also runs changes the script in the same change, and a change to the script changes this section.
 
 ## Viewer Spike
 
