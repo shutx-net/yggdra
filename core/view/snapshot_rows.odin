@@ -28,7 +28,8 @@ Diagnostic_Row :: struct {
 Snapshot_Info :: struct {
 	analyzer:     string, // the analyzer's name and version
 	complete:     bool, // no diagnostic has the severity error
-	status:       string, // `complete`, or `incomplete (<n> errors)`
+	status:       string, // the status bar's status: `complete`, or `incomplete (<n> errors)`
+	counts_line:  string, // the status bar's counts: `<n> nodes, <p> packages (<x> external), ...`
 	errors:       int,
 	warnings:     int,
 	counts:       []Text_Row, // what the snapshot holds
@@ -72,6 +73,24 @@ snapshot_info_make :: proc(
 			),
 		)
 	}
+
+	info.counts_line = own(
+		&info,
+		fmt.aprintf(
+			"%s, %s (%d external), %s, %s, %s",
+			plural(len(snap.nodes), "node", context.temp_allocator),
+			plural(
+				counts.module_packages + counts.external_packages,
+				"package",
+				context.temp_allocator,
+			),
+			counts.external_packages,
+			plural(counts.edges[.Imports], "import", context.temp_allocator),
+			plural(counts.edges[.Calls], "call", context.temp_allocator),
+			plural(counts.warnings, "warning", context.temp_allocator),
+			allocator = allocator,
+		),
+	)
 
 	info.counts = make([]Text_Row, 9, allocator)
 	count :: proc(info: ^Snapshot_Info, label: string, format: string, args: ..any) -> Text_Row {
@@ -137,7 +156,7 @@ own :: proc(info: ^Snapshot_Info, text: string) -> string {
 	return text
 }
 
-// `1 error`, `2 errors`, `0 errors`.
+// `1 error`, `2 errors`, `0 errors`. Every count of exactly 1 is in the singular.
 @(private)
 plural :: proc(count: int, word: string, allocator: mem.Allocator) -> string {
 	return fmt.aprintf("%d %s%s", count, word, "" if count == 1 else "s", allocator = allocator)

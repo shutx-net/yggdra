@@ -113,7 +113,6 @@ Ui :: struct {
 	status_drawn:                          bool, // the Snapshot tab drew the analysis status
 	hover_line:                            [256]u8, // what the status bar says about the hovered box, zero-terminated
 	selection_line:                        [256]u8, // what the status bar says about the selection
-	counts_line:                           [256]u8, // the status bar's counts
 }
 
 // Makes the models of the panels for a graph. Call it once, before the first frame, and free them
@@ -321,29 +320,14 @@ draw_status_bar :: proc(
 	imgui.PushStyleVarImVec2(.WindowMinSize, {1, 1})
 	flags := PANEL_FLAGS + {.NoTitleBar, .NoScrollbar}
 	if imgui.Begin("status", nil, flags) {
-		counts := g.counts
-		if g.incomplete {
-			colored_text(
-				{255, 170, 60, 255},
-				fmt.ctprintf("incomplete (%d errors)", counts.errors),
-			)
-		} else {
-			colored_text({110, 220, 130, 255}, "complete")
+		// The status and the counts are made by core/view, once per snapshot: nothing is counted here.
+		status_color := rl.Color{110, 220, 130, 255}
+		if !u.info.complete {
+			status_color = {255, 170, 60, 255}
 		}
-		set_line(
-			&u.counts_line,
-			fmt.tprintf(
-				"%d nodes, %d packages (%d external), %d imports, %d calls, %d warnings",
-				len(g.snap.nodes),
-				counts.module_packages + counts.external_packages,
-				counts.external_packages,
-				counts.edges[.Imports],
-				counts.edges[.Calls],
-				counts.warnings,
-			),
-		)
+		colored_text(status_color, fmt.ctprintf("%s", u.info.status))
 		imgui.SameLine()
-		imgui.TextUnformatted(fmt.ctprintf("| %s", ui_line(&u.counts_line)))
+		imgui.TextUnformatted(fmt.ctprintf("| %s", u.info.counts_line))
 		imgui.SameLine()
 		imgui.TextUnformatted(fmt.ctprintf("| view %s", "3D" if camera.preset == .Orbit else "2D"))
 

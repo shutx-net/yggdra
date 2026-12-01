@@ -209,3 +209,159 @@ test_a_context_of_any_keys_is_listed_by_key_and_text :: proc(t: ^testing.T) {
 	testing.expect_value(t, info.status, "complete")
 	testing.expect_value(t, len(info.diagnostics), 0)
 }
+
+// Phase 9: the status bar's texts. core/ui draws `status` and `counts_line` as they are and
+// formats no count, so what the bar says is decided and tested here.
+
+@(private = "file")
+Status_Bar_Case :: struct {
+	name:        string,
+	status:      string,
+	counts_line: string,
+}
+
+@(private = "file")
+expect_status_bar :: proc(
+	t: ^testing.T,
+	g: ^graph.Graph,
+	want: Status_Bar_Case,
+	loc := #caller_location,
+) {
+	info := snapshot_info_make(g)
+	defer snapshot_info_destroy(&info)
+	testing.expectf(
+		t,
+		info.status == want.status,
+		"%s: the status is %q, want %q",
+		want.name,
+		info.status,
+		want.status,
+		loc = loc,
+	)
+	testing.expectf(
+		t,
+		info.counts_line == want.counts_line,
+		"%s: the counts are %q, want %q",
+		want.name,
+		info.counts_line,
+		want.counts_line,
+		loc = loc,
+	)
+}
+
+@(test)
+test_the_status_bar_texts_of_the_fixtures_count_what_the_snapshot_holds :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	cases := [?]struct {
+		file: string,
+		want: Status_Bar_Case,
+	} {
+		{
+			"valid/contract-example.jsonl",
+			{
+				"contract-example",
+				"incomplete (1 error)",
+				"6 nodes, 3 packages (1 external), 2 imports, 2 calls, 0 warnings",
+			},
+		},
+		{
+			"golden/broken.jsonl",
+			{
+				"broken",
+				"incomplete (20 errors)",
+				"15 nodes, 5 packages (2 external), 3 imports, 0 calls, 1 warning",
+			},
+		},
+		{
+			"golden/toonew.jsonl",
+			{
+				"toonew",
+				"incomplete (1 error)",
+				"0 nodes, 0 packages (0 external), 0 imports, 0 calls, 0 warnings",
+			},
+		},
+		{
+			"valid/all-features.jsonl",
+			{
+				"all-features",
+				"incomplete (5 errors)",
+				"15 nodes, 3 packages (1 external), 3 imports, 6 calls, 4 warnings",
+			},
+		},
+		{
+			"golden/basic.jsonl",
+			{
+				"basic",
+				"complete",
+				"42 nodes, 10 packages (6 external), 10 imports, 0 calls, 4 warnings",
+			},
+		},
+	}
+	for c in cases {
+		g, ok := load_fixture(t, c.file)
+		if !ok {
+			continue
+		}
+		expect_status_bar(t, &g, c.want)
+		graph.destroy(&g)
+	}
+}
+
+@(test)
+test_the_status_bar_counts_say_one_in_the_singular :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// One node, which is one package, and nothing else: every count is 0 or 1.
+	one_package := `{"type":"header","schema_version":0,"analyzer":{"name":"n","version":"v"},"context":{}}
+{"type":"node","id":"p","kind":"package","name":"p","dir":"p"}
+{"type":"complete","nodes":1,"edges":0,"diagnostics":0}
+`
+	// Three nodes (two module packages and a function), one imports edge, one unresolved calls
+	// edge, and one warning: the counts of 1 are in every noun, and the analysis is complete.
+	one_of_each := `{"type":"header","schema_version":0,"analyzer":{"name":"n","version":"v"},"context":{}}
+{"type":"node","id":"a","kind":"package","name":"a","dir":"a"}
+{"type":"node","id":"a#F","kind":"function","name":"F","parent":"a","loc":{"file":"a/a.go","line":5,"col":6}}
+{"type":"node","id":"b","kind":"package","name":"b","dir":"b"}
+{"type":"edge","kind":"imports","source":"a","target":"b","certainty":"established","sites":[{"file":"a/a.go","line":3,"col":8}]}
+{"type":"edge","kind":"calls","source":"a#F","certainty":"unresolved","sites":[{"file":"a/a.go","line":6,"col":2}]}
+{"type":"diagnostic","severity":"warning","message":"unused import","loc":{"file":"a/a.go","line":3}}
+{"type":"complete","nodes":3,"edges":2,"diagnostics":1}
+`
+	cases := [?]struct {
+		stream: string,
+		want:   Status_Bar_Case,
+	} {
+		{
+			one_package,
+			{
+				"one package",
+				"complete",
+				"1 node, 1 package (0 external), 0 imports, 0 calls, 0 warnings",
+			},
+		},
+		{
+			one_of_each,
+			{
+				"one of each",
+				"complete",
+				"3 nodes, 2 packages (0 external), 1 import, 1 call, 1 warning",
+			},
+		},
+	}
+	for c in cases {
+		s, err, read_ok := snapshot.read(transmute([]byte)c.stream)
+		if !testing.expectf(
+			t,
+			read_ok,
+			"%s: rejected at line %d: %s: %s",
+			c.want.name,
+			err.line,
+			snapshot.rule_name(err.rule),
+			err.message,
+		) {
+			continue
+		}
+		g := graph.build(s)
+		expect_status_bar(t, &g, c.want)
+		graph.destroy(&g)
+	}
+}
