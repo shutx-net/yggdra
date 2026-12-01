@@ -70,6 +70,13 @@ add_decl :: proc(s: ^Stream, id, name, kind, parent: string) {
 	)
 }
 
+// A declaration or a method of an external package, which `parent` is: external
+// nodes have no location.
+@(private)
+add_external_decl :: proc(s: ^Stream, id, name, kind, parent: string) {
+	add_node(s, id, name, kind, fmt.tprintf(`,"parent":%q,"external":true`, parent))
+}
+
 @(private)
 add_imports :: proc(s: ^Stream, source, target: string) {
 	fmt.sbprintf(

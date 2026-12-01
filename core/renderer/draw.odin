@@ -33,9 +33,11 @@ build_draw_boxes :: proc(
 	l: layout.Layout,
 	allocator := context.allocator,
 ) -> []Draw_Box {
+	// The layout has a box for every node, but only the groups and the packages are drawn: the
+	// declarations and the methods get drawn boxes once the view decides which of them are visible.
 	packages := 0
-	for i in 0 ..< len(g.snap.nodes) {
-		packages += 1 if layout.has_box(g, i32(i)) else 0
+	for node in g.snap.nodes {
+		packages += 1 if node.kind == .Package else 0
 	}
 	boxes := make([]Draw_Box, len(g.groups) + packages, allocator)
 	for i in 0 ..< len(g.groups) {
@@ -47,7 +49,7 @@ build_draw_boxes :: proc(
 	}
 	next := len(g.groups)
 	for node, i in g.snap.nodes {
-		if !layout.has_box(g, i32(i)) {
+		if node.kind != .Package {
 			continue
 		}
 		boxes[next] = to_draw_box(l.nodes[i])

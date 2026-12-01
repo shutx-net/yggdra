@@ -12,7 +12,7 @@ The table is the rule for what each package imports, and `tools/corecheck` reads
 | --- | --- | --- | --- |
 | `core/snapshot` | Reads and validates the record stream, and writes it unchanged | none | none |
 | `core/graph` | Indexes, directory groups, import layers, neighbourhoods, and search over a snapshot, and what expanding and collapsing need: the class of a calls edge, the boxes of a view, what an expansion shows, and the edges between the visible boxes, aggregated from the edges of what they hide | `snapshot` | none |
-| `core/layout` | Deterministic placement of the groups and the packages as boxes | `graph` | none |
+| `core/layout` | Deterministic placement of the groups and of every node, the packages, declarations, and methods, as boxes | `graph` | none |
 | `core/plugin` | Runs an analyzer as a child process and enforces its limits | none | none |
 | `core/view` | What the viewer knows without a window: the selection and its roles, the drawn edges, the hops, the project tree, the details, the snapshot rows, the status bar's texts, the search, and click detection | `graph`, `snapshot` | none |
 | `core/renderer` | Camera, picking, labels, and drawing, with raylib | `vendor:raylib`, `system:raylib`, `graph`, `layout`, `view` | raylib |
@@ -119,19 +119,19 @@ Expanding and collapsing show a directory group, a package, a type, or an interf
 
 ## The Layout
 
-`layout.compute(graph, meaning)` places every group and every package as an axis-aligned box. It is a deterministic function of the graph's content: no randomness, no map order, no input order. Positions are never stored in a snapshot.
+`layout.compute(graph, meaning)` places every group and every node, a package, a type, an interface, a function, and a method, as an axis-aligned box: `has_box` is true for every node, and `Layout.nodes` holds a box for each. It is a deterministic function of the graph's content: no randomness, no map order, no input order. Positions are never stored in a snapshot. The layout knows no expansion state ([the graph's boxes and expansions](#call-classes-boxes-and-aggregated-edges)), so no position depends on one: expanding a container shows its children inside it and moves no box, and collapsing it hides them, and a collapsed box keeps its size.
 
 - **Plane.** The model's x and y span the square [0, 1000] × [0, 1000], and z is up. The renderer maps the model's x and y to raylib's X and Z, and its z to raylib's Y.
-- **Treemap.** The root groups tile the square with no padding. A group places its child groups and its packages in the rectangle inside its box, by a squarified treemap over items sorted by weight (descending), then groups before packages, then path or ID. A package weighs 1 plus its declarations and methods, and a group weighs the sum of its members. A package is a leaf, so a later expansion can place its declarations inside it without moving any box.
-- **Padding.** A group at depth `d` leaves a padding of 5 × 0.75ᵈ and a header band of 12 × 0.75ᵈ along its minimum-y side for its label. The padding is at most 8 % of the box's smaller side and the header at most 15 % of its height. Each cell is inset by 0.25 on every side, at most 10 % of its smaller side.
+- **Treemap.** The root groups tile the square with no padding. A group places its child groups and its packages in the rectangle inside its box, a package its types, interfaces, and functions, and a type or an interface its methods, each by a squarified treemap over items sorted by weight (descending), then groups before packages, then path or ID. A type, an interface, or a function weighs 1 plus its methods, so a method and a function weigh 1. A package of the module weighs 1 plus its declarations and methods. An external package weighs 1 whatever it contains: the analyzer records only the external declarations that a call reaches, and they must not take room from the module, so every group and package box is where it was before they were recorded, and an expanded external package shows its declarations inside a small box. A group weighs the sum of its members.
+- **Padding.** A group, a package, a type, or an interface at depth `d` (`group_depth` or `node_depth`, which is the depth of a node's group plus 1 for a package, plus 2 for a type, an interface, or a function, and plus 3 for a method) leaves a padding of 5 × 0.75ᵈ and a header band of 12 × 0.75ᵈ along its minimum-y side for its label, and its children lie in the rest, its inner rectangle. The padding is at most 8 % of the box's smaller side and the header at most 15 % of its height. Each cell is inset by 0.25 on every side, at most 10 % of its smaller side.
 - **Heights.** One unit of height is `LEVEL` = 20 model units. The two meanings share the plane exactly and differ only in z:
 
   | Meaning | View | Height of a box |
   | --- | --- | --- |
-  | `Flat` | 2D | At containment depth `d` (a root group 0, a package one deeper than its group): z from 0.2 d to 0.2 d + 0.2 |
-  | `Import_Layer` | 3D | A group lies on the ground (z from 0 to 0.2). A package stands at z from 40 × layer to 40 × layer + 10 |
+  | `Flat` | 2D | At containment depth `d` (a root group 0, a package one deeper than its group, a type, an interface, or a function one deeper than its package, a method one deeper than its type or interface): z from 0.2 d to 0.2 d + 0.2 |
+  | `Import_Layer` | 3D | A group lies on the ground (z from 0 to 0.2). A package stands at z from 40 × layer to 40 × layer + 10. A type, an interface, or a function stands on the top of its package and a method on the top of its type or interface, each 5 thick (`DECL_THICKNESS` = 0.25 `LEVEL`), so a declaration does not change its package's import layer |
 
-- `extent` is the root square in x and y and the lowest and highest z of any box. `hash` is an FNV-1a hash of the packages' IDs and boxes, then the groups' paths and boxes. It does not depend on the order of the records, and the tests use it to check that a layout did not change.
+- `extent` is the root square in x and y and the lowest and highest z of any group or package. Declarations and methods are left out, so the fit of the overview, which the camera and the scripted runs take from it, does not change with them: a declaration or a method can reach above the extent. `hash` is an FNV-1a hash of every node's ID and box, in node order, then the groups' paths and boxes. It does not depend on the order of the records, and the tests use it to check that a layout did not change.
 - The constants are exported from `core/layout/layout.odin`. Changing one changes every layout and the hashes in the tests.
 - A layout points to nothing in the graph, but its indices are the graph's. Use it only with the graph it was computed for.
 
