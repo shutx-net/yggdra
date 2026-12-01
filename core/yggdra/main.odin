@@ -76,7 +76,9 @@ usage_failure :: proc(message: string) -> int {
 	if message != "" {
 		fmt.eprintfln("yggdra: %s", message)
 	}
-	fmt.eprint(usage_text())
+	text := usage_text()
+	defer delete(text)
+	fmt.eprint(text)
 	return EXIT_USAGE
 }
 
@@ -117,7 +119,7 @@ show_snapshot :: proc(loaded: snapshot.Snapshot, options: Options, title: string
 	if options.select != "" {
 		node, found := graph.find_node(&g, options.select)
 		if !found {
-			return usage_failure(fmt.tprintf("--select: no node has the ID %q", options.select))
+			return usage_failure(select_message(options.select))
 		}
 		view.select_node(&app.state, node)
 	}

@@ -200,6 +200,12 @@ count_lines :: proc(text: string, prefix: string) -> int {
 	return count
 }
 
+// `1 error`, `2 errors`, `0 errors`: the test's own, so that it does not rely on the code it checks.
+@(private = "file")
+counted :: proc(count: int, noun: string) -> string {
+	return fmt.tprintf("%d %s%s", count, noun, "" if count == 1 else "s")
+}
+
 @(test)
 test_the_summary_counts_what_the_snapshot_holds :: proc(t: ^testing.T) {
 	names := [?]string{"basic", "basic-windows", "broken", "toonew", "vendored"}
@@ -220,11 +226,11 @@ test_the_summary_counts_what_the_snapshot_holds :: proc(t: ^testing.T) {
 		errors := count_lines(text, `{"type":"diagnostic","severity":"error"`)
 		warnings := count_lines(text, `{"type":"diagnostic","severity":"warning"`)
 		want := fmt.tprintf(
-			"yggdra: %d nodes, %d edges, %d errors, %d warnings",
-			nodes,
-			edges,
-			errors,
-			warnings,
+			"yggdra: %s, %s, %s, %s",
+			counted(nodes, "node"),
+			counted(edges, "edge"),
+			counted(errors, "error"),
+			counted(warnings, "warning"),
 		)
 		if errors > 0 {
 			incomplete_seen += 1
@@ -241,6 +247,63 @@ test_the_summary_counts_what_the_snapshot_holds :: proc(t: ^testing.T) {
 		summary(snapshot.Snapshot{}),
 		"yggdra: 0 nodes, 0 edges, 0 errors, 0 warnings",
 	)
+}
+
+@(test)
+test_the_summary_says_one_in_the_singular :: proc(t: ^testing.T) {
+	// Only the number of records and the severities are read, so the records are empty.
+	one_error := snapshot.Diagnostic {
+		severity = .Error,
+	}
+	one_warning := snapshot.Diagnostic {
+		severity = .Warning,
+	}
+	Case :: struct {
+		name:        string,
+		nodes:       []snapshot.Node,
+		edges:       []snapshot.Edge,
+		diagnostics: []snapshot.Diagnostic,
+		want:        string,
+	}
+	cases := [?]Case {
+		{
+			"one of each",
+			{{}},
+			{{}},
+			{one_error, one_warning},
+			"yggdra: 1 node, 1 edge, 1 error, 1 warning; the analysis is incomplete",
+		},
+		{
+			"two of each",
+			{{}, {}},
+			{{}, {}},
+			{one_error, one_error, one_warning, one_warning},
+			"yggdra: 2 nodes, 2 edges, 2 errors, 2 warnings; the analysis is incomplete",
+		},
+		{
+			"one warning only",
+			{{}},
+			nil,
+			{one_warning},
+			"yggdra: 1 node, 0 edges, 0 errors, 1 warning",
+		},
+		{
+			"one error only",
+			nil,
+			{{}},
+			{one_error},
+			"yggdra: 0 nodes, 1 edge, 1 error, 0 warnings; the analysis is incomplete",
+		},
+	}
+	for entry in cases {
+		s := snapshot.Snapshot {
+			nodes       = entry.nodes,
+			edges       = entry.edges,
+			diagnostics = entry.diagnostics,
+		}
+		got := summary(s)
+		testing.expectf(t, got == entry.want, "%s: got %q, want %q", entry.name, got, entry.want)
+	}
 }
 
 // ---- what the analyzer wrote on stderr ----
@@ -586,6 +649,120 @@ test_scan_fails_when_the_output_cannot_be_written :: proc(t: ^testing.T) {
 	)
 	testing.expectf(t, status == 1, "the status is %d, want 1", status)
 	testing.expect(t, !os.exists(output), "the output was written")
+}
+
+// ---- --select, which names a node of the analysis ----
+
+@(test)
+test_a_node_is_found_by_its_id :: proc(t: ^testing.T) {
+	data, read_error := os.read_entire_file(fixture("golden/basic.jsonl"), context.allocator)
+	defer delete(data)
+	if !testing.expectf(t, read_error == nil, "cannot read the fixture: %v", read_error) {
+		return
+	}
+	s, err, ok := snapshot.read(data)
+	defer snapshot.destroy(&s)
+	if !testing.expectf(t, ok, "%v", err) {
+		return
+	}
+	testing.expect(t, len(s.nodes) > 10, "the fixture should have more than ten nodes")
+
+	// A linear scan is the oracle for the search of has_node, for every ID and for IDs around it.
+	probes := make([dynamic]string, context.temp_allocator)
+	for node in s.nodes {
+		append(&probes, node.id)
+		append(&probes, strings.concatenate({node.id, "x"}, context.temp_allocator))
+		append(&probes, node.id[:len(node.id) - 1])
+	}
+	append(&probes, "", "go:", "~", "\x00", "go:example.com/basic#NoSuch")
+	found := 0
+	for probe in probes {
+		want := false
+		for node in s.nodes {
+			want ||= node.id == probe
+		}
+		found += 1 if want else 0
+		testing.expectf(
+			t,
+			has_node(s, probe) == want,
+			"has_node(%q) is %v, want %v",
+			probe,
+			!want,
+			want,
+		)
+	}
+	testing.expect_value(t, found, len(s.nodes))
+	testing.expect(t, !has_node(snapshot.Snapshot{}, "go:example.com/basic"), "an empty snapshot")
+}
+
+@(test)
+test_the_message_for_an_unknown_select_names_the_id :: proc(t: ^testing.T) {
+	testing.expect_value(
+		t,
+		select_message("go:example.com/basic#NoSuch"),
+		`--select: no node has the ID "go:example.com/basic#NoSuch"`,
+	)
+	testing.expect_value(t, select_message("a\"b"), `--select: no node has the ID "a\"b"`)
+}
+
+// Runs the open command with a --select, on the Go fixture module `module`. It is only used for
+// selections that no node has, which end the command before a window opens. Returns its status, or
+// -1 when the command line could not be planned.
+@(private = "file")
+open_selecting :: proc(
+	t: ^testing.T,
+	analyzer: string,
+	analyzer_args: []string,
+	module, output, select: string,
+) -> int {
+	options := Options {
+		dir             = strings.concatenate({GO_FIXTURES, module}, context.temp_allocator),
+		analyzer        = analyzer,
+		analyzer_args   = analyzer_args,
+		timeout_seconds = 120,
+		output          = output,
+		select          = select,
+		width           = WINDOW_WIDTH_DEFAULT,
+		height          = WINDOW_HEIGHT_DEFAULT,
+	}
+	request, err := plan_analysis(options, "", "/")
+	defer destroy_request(&request)
+	if !testing.expectf(t, err == nil, "unexpected error %v", err) {
+		return -1
+	}
+	return open_command(options, request)
+}
+
+@(test)
+test_open_refuses_an_unknown_select_before_it_writes_the_output :: proc(t: ^testing.T) {
+	dir, dir_ok := make_scan_dir(t)
+	if !dir_ok {
+		return
+	}
+	defer remove_scan_dir(dir)
+
+	args := []string{fake("stream.sh"), fixture("golden/basic.jsonl")}
+	missing := "go:example.com/basic#NoSuch"
+
+	// No file yet: none is written.
+	fresh := fmt.tprintf("%s/fresh.jsonl", dir)
+	status := open_selecting(t, "/bin/sh", args, "basic", fresh, missing)
+	testing.expect_value(t, status, EXIT_USAGE)
+	testing.expectf(t, !os.exists(fresh), "%s was written", fresh)
+
+	// A file that was there stays as it was.
+	old := fmt.tprintf("%s/old.jsonl", dir)
+	testing.expectf(t, os.write_entire_file(old, "old\n") == nil, "cannot write %s", old)
+	status = open_selecting(t, "/bin/sh", args, "basic", old, missing)
+	testing.expect_value(t, status, EXIT_USAGE)
+	kept, kept_err := os.read_entire_file(old, context.allocator)
+	defer delete(kept)
+	testing.expectf(t, kept_err == nil, "cannot read %s", old)
+	testing.expectf(t, string(kept) == "old\n", "%s was changed", old)
+
+	names := names_in(dir)
+	defer delete_names(names)
+	testing.expect_value(t, len(names), 1)
 }
 
 @(private = "file")

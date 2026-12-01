@@ -77,6 +77,12 @@ stop_text :: proc(stopped: plugin.Stop) -> string {
 	return "was stopped"
 }
 
+// `1 error`, `2 errors`, `0 errors`. The text is in context.temp_allocator.
+@(private)
+counted_noun :: proc(count: int, noun: string) -> string {
+	return fmt.tprintf("%d %s%s", count, noun, "" if count == 1 else "s")
+}
+
 // The line that says what a snapshot holds: its counts, and that the analysis is incomplete when an
 // error diagnostic says that part of the source could not be loaded. The text is in
 // context.temp_allocator.
@@ -91,11 +97,11 @@ summary :: proc(s: snapshot.Snapshot) -> string {
 		}
 	}
 	text := fmt.tprintf(
-		"yggdra: %d nodes, %d edges, %d errors, %d warnings",
-		len(s.nodes),
-		len(s.edges),
-		errors,
-		warnings,
+		"yggdra: %s, %s, %s, %s",
+		counted_noun(len(s.nodes), "node"),
+		counted_noun(len(s.edges), "edge"),
+		counted_noun(errors, "error"),
+		counted_noun(warnings, "warning"),
 	)
 	if errors > 0 {
 		text = fmt.tprintf("%s; the analysis is incomplete", text)
@@ -244,6 +250,27 @@ analyze :: proc(options: Options, request: Request) -> (analysis: Analysis, stat
 	return analysis, EXIT_OK
 }
 
+// Whether a node of the snapshot has this ID: a binary search, because the reader sorts the nodes by
+// ID, bytewise.
+has_node :: proc(s: snapshot.Snapshot, id: string) -> bool {
+	lo, hi := 0, len(s.nodes)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if s.nodes[mid].id < id {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo < len(s.nodes) && s.nodes[lo].id == id
+}
+
+// The usage error for a --select that names no node of the snapshot (without the `yggdra: `). The
+// text is in context.temp_allocator.
+select_message :: proc(id: string) -> string {
+	return fmt.tprintf("--select: no node has the ID %q", id)
+}
+
 // Writes the analyzer's stream to `path` through snapshot.write_file, which never leaves a partial
 // file, and says so. The stream was validated by the reader before.
 save_stream :: proc(path: string, stream: []byte) -> bool {
@@ -272,12 +299,17 @@ scan_command :: proc(options: Options, request: Request) -> int {
 
 // The `open` command: analyzes, writes the analyzer's stream to --output when that is given, and
 // shows the snapshot from memory. The analysis ends before a window exists, and a failed analysis
-// opens none. Keeps no snapshot unless --output is given: the viewer is its only user. Exits as
-// `view` does once the window is open.
+// opens none. Keeps no snapshot unless --output is given: the viewer is its only user. A --select
+// that no node has is refused (status 2) before the file is written, so that a bad command line
+// leaves no file. Exits as `view` does once the window is open.
 open_command :: proc(options: Options, request: Request) -> int {
 	analysis, status := analyze(options, request)
 	if status != EXIT_OK {
 		return status
+	}
+	if options.select != "" && !has_node(analysis.snap, options.select) {
+		destroy_analysis(&analysis)
+		return usage_failure(select_message(options.select))
 	}
 	if options.output != "" && !save_stream(options.output, analysis.stream) {
 		destroy_analysis(&analysis)
