@@ -162,7 +162,7 @@ test_write_file_leaves_nothing_behind_when_the_rename_fails :: proc(t: ^testing.
 
 // The temporary file goes into the target's directory, and a path with no
 // directory part is in the working directory. The working directory is not
-// changed here, because the tests run in parallel.
+// changed here (docs/core.md#packages; tools/corecheck checks it).
 @(test)
 test_temporary_files_go_next_to_the_target :: proc(t: ^testing.T) {
 	testing.expect_value(t, temp_dir("out.jsonl"), ".")

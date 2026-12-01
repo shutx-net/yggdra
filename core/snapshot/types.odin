@@ -5,7 +5,8 @@
 // the rule. A stream that passes comes back as sorted, index-linked data that
 // does not depend on the order of the records within each section.
 //
-// The package is headless: it knows nothing about windows, layout, or analyzers.
+// It knows nothing about analyzers, and what it may import is a rule of
+// docs/core.md#packages, which tools/corecheck checks.
 package snapshot
 
 import "core:mem"

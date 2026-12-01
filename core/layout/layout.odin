@@ -1,11 +1,11 @@
 // Package layout places the packages of a graph, grouped by directory, as 3D
 // boxes.
 //
-// The package is headless and deterministic. It reads a graph and nothing else:
-// no window, no styling, and no coordinates in the graph or the snapshot. The
-// result depends only on the graph's content, never on the order of the records
-// of the stream, on a map's iteration order, or on a random number. Nothing in
-// it recurses over groups, because a snapshot is untrusted and may be deep.
+// The package is deterministic, decides no styling, and puts no coordinates in
+// the graph or the snapshot. The result depends only on the graph's content,
+// never on the order of the records of the stream, on a map's iteration order,
+// or on a random number. What it may import, and that nothing in it recurses,
+// are rules of docs/core.md#packages, which tools/corecheck checks.
 //
 // Only directory groups and packages get a box in this phase; a type, an
 // interface, a function, and a method get none.

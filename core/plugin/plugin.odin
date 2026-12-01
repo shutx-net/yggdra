@@ -2,8 +2,8 @@
 //
 // The package knows nothing of any language: it starts the command it is given,
 // reads the standard output and the standard error concurrently, and stops the
-// process when it must not go on. It imports only core: and base: packages, so it
-// is tested without a display.
+// process when it must not go on. What it may import is a rule of
+// docs/core.md#packages, which tools/corecheck checks.
 //
 // The analyzer's output is untrusted, so what is kept of it is bounded: the
 // standard output by `stdout_limit`, the standard error by its last `stderr_keep`

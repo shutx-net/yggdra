@@ -11,7 +11,8 @@ import rl "vendor:raylib"
 // They are all drawn the same way, as a node of a tree, so that every row has the same height,
 // which is what a ListClipper needs, and so that a name, an ID, or a path that comes from a
 // snapshot is only ever the text of a row: it is never the label of a widget, where a `##` or a
-// `###` in it would hide the rest of it or make two rows one, and never a format string.
+// `###` in it would hide the rest of it or make two rows one. That it is never a format string is
+// a rule of docs/core.md#packages, which tools/corecheck checks.
 
 // What a row reports back to the code that drew it.
 @(private)

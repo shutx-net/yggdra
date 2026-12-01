@@ -2,12 +2,11 @@
 // containment, edges, import adjacency, directory groups, import layers,
 // neighbourhoods, and search.
 //
-// The package is headless and deterministic. It knows nothing about windows,
-// layout, or analyzers, and it never reads an ID, a name, or the header's
-// context: no result depends on the language that was analyzed, on the order of
-// the records in the stream, or on the iteration order of a map. Nothing in it
-// recurses over containment, groups, or imports, because a snapshot is
-// untrusted and may be deep.
+// The package is deterministic. It knows nothing about analyzers, and it never
+// reads an ID, a name, or the header's context: no result depends on the
+// language that was analyzed, on the order of the records in the stream, or on
+// the iteration order of a map. What it may import, and that nothing in it
+// recurses, are rules of docs/core.md#packages, which tools/corecheck checks.
 package graph
 
 import "../snapshot"
