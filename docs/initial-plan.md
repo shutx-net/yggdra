@@ -120,7 +120,7 @@ Auditing a change means comparing the snapshots of two commits. Comparison itsel
 | `ui` | Project tree, search, detail panels, display controls | Odin + Dear ImGui |
 | `yggdra` (`core/yggdra`) | The main package: the command line, the analyzer run, the window, and the scripted runs | Odin |
 
-**Dependency rule:** `plugin`, `snapshot`, `graph`, `layout`, and `view` are headless and must not import raylib or ImGui. `renderer` may import raylib, `ui` and the main package both. This keeps the headless packages testable without a display and makes the rendering layer replaceable. [core.md](core.md#packages) lists what each package imports. `view` exists so that the viewer's logic that needs no window is tested without one.
+**Dependency rule:** The headless packages stay testable without a display, and the rendering layer stays replaceable. The table in [core.md](core.md#packages) states what each package imports and which window libraries it reaches, and `tools/corecheck` checks the code against it. `view` exists so that the viewer's logic that needs no window is tested without one.
 
 ### Why Odin for the Core?
 
@@ -538,7 +538,7 @@ The spike's median with every node of x/tools drawn was about 12 ms (Phase 1). T
 
 ## 10. Proposed Repository Layout
 
-`core/`, `docs/`, the Nix flake, `plugins/go-analyzer/`, `fixtures/`, `spikes/`, `third_party/`, and `LICENSE` exist so far. Phase 2 built `core/` fresh and used the spike under `spikes/` only as a reference (§9). `bin/` holds the built programs and is not in git.
+`core/`, `docs/`, the Nix flake, `plugins/go-analyzer/`, `fixtures/`, `spikes/`, `third_party/`, `tools/`, and `LICENSE` exist so far. Phase 2 built `core/` fresh and used the spike under `spikes/` only as a reference (§9). `bin/` holds the built programs and is not in git.
 
 ```text
 yggdra/
@@ -559,6 +559,8 @@ yggdra/
 │   └── phase1-viewer/        # Phase 1 spike (throwaway): raylib + Dear ImGui viewer
 │       └── model/            # Its headless snapshot reader and layout, with tests
 ├── third_party/              # Vendored Dear ImGui and odin-imgui, with their licenses
+├── tools/
+│   └── corecheck/            # Checks core/ against the rules of docs/core.md
 ├── docs/
 ├── flake.nix                 # Pinned development environment
 ├── LICENSE                   # MIT

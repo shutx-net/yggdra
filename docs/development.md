@@ -23,6 +23,7 @@ The shell provides Go, gopls, Odin, ols, odinfmt, and raylib. It sets `GOTOOLCHA
 
 - Odin releases may break source compatibility. Treat a lock update that changes Odin's version as a code change: read the release notes and rebuild everything.
 - `vendor:raylib` binds one raylib version, and linking a different one breaks the ABI without any error. The `raylib-binding` check in `nix flake check` fails when nixpkgs' raylib differs from the binding.
+- `tools/corecheck` parses Odin source with `core:odin/parser`, which comes with Odin and is pinned with it. A lock update that changes Odin can change what the parser accepts, so run the [rules check](#rules-check) again then.
 
 After changing `flake.nix` or `flake.lock`, run:
 
@@ -76,7 +77,7 @@ The fixtures are in `fixtures/`:
 
 ## Core and Viewer
 
-The core and the viewer are the Odin packages under `core/`, and `core/yggdra` is the main package that builds the `yggdra` program ([core.md](core.md)). Run these commands from the repository root, inside the dev shell.
+The core and the viewer are the Odin packages under `core/`, and `core/yggdra` is the main package that builds the `yggdra` program ([core.md](core.md)). `tools/corecheck` checks the source of `core/` against the rules of [core.md](core.md#packages). Run these commands from the repository root, inside the dev shell.
 
 ### Build
 
@@ -88,7 +89,7 @@ odin build core/yggdra -out:bin/yggdra -vet -strict-style      # writes bin/yggd
 ```
 
 - `yggdra` looks for `go-analyzer` in its own directory, so the two files stay together in `bin/`. `--analyzer <path>` names another build ([core.md](core.md#the-analyzers-location)).
-- The Dear ImGui library is not in git, so the first command comes first. A copy of the tree made with `git archive` builds with these four commands in this order, and passes the tests below.
+- The Dear ImGui library is not in git, so the first command comes first. A copy of the tree made with `git archive` builds with these four commands in this order, and passes the tests below, the rules check among them, and the format check.
 
 ### Test
 
@@ -100,6 +101,7 @@ odin test core/plugin -vet -strict-style
 odin test core/view -vet -strict-style
 odin test core/renderer -vet -strict-style
 odin test core/yggdra -vet -strict-style
+odin test tools/corecheck -vet -strict-style
 ```
 
 These tests need no display, and `core/ui` has no tests of its own: the [scripted runs](#scripted-runs) check it. Two environment variables switch on tests that need something outside the repository. Without a variable, the test logs that it was skipped.
@@ -119,13 +121,25 @@ env YGGDRA_ANALYZER="$PWD/bin/go-analyzer" odin test core/yggdra -vet -strict-st
 
 - A test run that fails leaves its executable, named after the package directory, in the working directory. Add `-out:<path outside the repository>` to a run that may fail. A run that passes removes it.
 - `odin test` reports a leak of a test's memory as a `[WARN ]` line and does not fail the test. Search the log for `leak`.
-- The tests run in parallel and none changes the working directory or the environment, so a test that needs a path uses `#directory` or a temporary directory. `core/yggdra`'s analyzer tests need `YGGDRA_ANALYZER` and take about one second more.
+- The tests run in parallel, so a test that needs a path uses `#directory` or a temporary directory, and the rules check below refuses the procedures that change the working directory or the environment ([core.md](core.md#packages)). `core/yggdra`'s analyzer tests need `YGGDRA_ANALYZER` and take about one second more.
+
+### Rules Check
+
+```bash
+odin test tools/corecheck -vet -strict-style
+```
+
+- The check reads `docs/core.md`, with its table of packages and its recursion table, and every `.odin` file under `core/`. It also reads the `.odin` files directly in `third_party/odin-imgui`, from which it takes the procedures that take a format string. It parses the files with `core:odin/parser`, and it compiles and runs nothing of `core/`.
+- It needs no display and no network. The test finds the repository through `#directory`, so it runs from any working directory.
+- A failure lists one line per finding in the test's log: `<file>:<line>: <rule>: <message>`, or `<file>: <rule>: <message>` when the finding is about a whole file, package, or document.
+- A finding is fixed by changing the code or, when the architecture changes on purpose, the table of packages or the recursion table in [core.md](core.md#packages) in the same change. The rules themselves are in core.md, not repeated here.
 
 ### Format
 
 ```bash
 odinfmt -w core                                                                                       # formats every .odin file under core/
-for f in $(find core -name '*.odin' | sort); do odinfmt "$f" | cmp -s - "$f" || echo "unformatted: $f"; done   # lists the files that odinfmt would change, and writes nothing
+odinfmt -w tools                                                                                      # formats every .odin file under tools/
+for f in $(find core tools -name '*.odin' | sort); do odinfmt "$f" | cmp -s - "$f" || echo "unformatted: $f"; done   # lists the files that odinfmt would change, and writes nothing
 ```
 
 ### Run

@@ -6,23 +6,34 @@ Any change to this document changes the code and its tests in the same change.
 
 ## Packages
 
-| Package | Responsibility | Imports |
-| --- | --- | --- |
-| `core/snapshot` | Reads and validates the record stream, and writes it unchanged | `core:` only |
-| `core/graph` | Indexes, directory groups, import layers, neighbourhoods, and search over a snapshot | `snapshot` |
-| `core/layout` | Deterministic placement of the groups and the packages as boxes | `graph` |
-| `core/plugin` | Runs an analyzer as a child process and enforces its limits | `core:` and `base:` only |
-| `core/view` | What the viewer knows without a window: the selection and its roles, the drawn edges, the hops, the project tree, the details, the snapshot rows, the status bar's texts, the search, and click detection | `graph`, `snapshot` |
-| `core/renderer` | Camera, picking, labels, and drawing, with raylib | `vendor:raylib`, `graph`, `layout`, `view` |
-| `core/ui` | The Dear ImGui backend for raylib and the panels | `vendor:raylib`, the Dear ImGui bindings, `graph`, `renderer`, `snapshot`, `view` |
-| `core/yggdra` | The main package: the command line, the analyzer run, the window and its frame loop, and the scripted runs | every package above |
+The table is the rule for what each package imports, and `tools/corecheck` reads it and fails when the code differs ([development.md](development.md#rules-check)).
 
-- `snapshot`, `graph`, `layout`, `plugin`, and `view` are headless. They import neither raylib nor Dear ImGui, and their tests need no display. `renderer` imports raylib and never Dear ImGui. `ui` and the main package import both.
-- A package imports only the packages listed for it. Nothing imports `core/yggdra`.
+| Package | Responsibility | Imports | Window libraries |
+| --- | --- | --- | --- |
+| `core/snapshot` | Reads and validates the record stream, and writes it unchanged | none | none |
+| `core/graph` | Indexes, directory groups, import layers, neighbourhoods, and search over a snapshot | `snapshot` | none |
+| `core/layout` | Deterministic placement of the groups and the packages as boxes | `graph` | none |
+| `core/plugin` | Runs an analyzer as a child process and enforces its limits | none | none |
+| `core/view` | What the viewer knows without a window: the selection and its roles, the drawn edges, the hops, the project tree, the details, the snapshot rows, the status bar's texts, the search, and click detection | `graph`, `snapshot` | none |
+| `core/renderer` | Camera, picking, labels, and drawing, with raylib | `vendor:raylib`, `system:raylib`, `graph`, `layout`, `view` | raylib |
+| `core/ui` | The Dear ImGui backend for raylib and the panels | `vendor:raylib`, `third_party/odin-imgui`, `graph`, `renderer`, `snapshot`, `view` | raylib, Dear ImGui |
+| `core/yggdra` | The main package: the command line, the analyzer run, the window and its frame loop, and the scripted runs | `vendor:raylib`, `third_party/odin-imgui`, `graph`, `layout`, `plugin`, `renderer`, `snapshot`, `ui`, `view` | raylib, Dear ImGui |
+
+- Every package may import `base:` and `core:` packages, which the table does not list.
+- Imports lists every other import of the package's files other than its tests, `foreign import`s included: a package of `core/` by its directory's name, a collection package by its path, and any other directory of the repository by its path (`third_party/odin-imgui` is the Dear ImGui bindings). The list is exact, so an entry that no such file imports is an error too. A test file may also import what those packages reach through the table, so the tests of `layout` use `snapshot`, which `graph` imports.
+- Window libraries are the ones that a package reaches through its imports and theirs: raylib (`vendor:raylib`, `system:raylib`, and the packages below `vendor:raylib/`) and Dear ImGui. The column must agree with the Imports. A package whose window libraries are none is headless, and its tests need no display.
+- Nothing imports `core/yggdra`, the main package, which Odin itself would allow. Odin refuses an import cycle, so the check has no rule for cycles between packages.
 - The core knows no language, no analyzer flag or exit status, and no ID scheme. It compares IDs bytewise and never reads one. The one name in the core that belongs to an analyzer is the default file name `go-analyzer` (`DEFAULT_ANALYZER_NAME` in `core/yggdra/cli.odin`).
-- A snapshot is untrusted input. Code that follows containment, directories, or imports uses a work list, not recursion, so that no input can overflow the stack.
-- Nothing imports `vendor:raylib/rlgl`, which does not link under nixpkgs' Odin. `core/renderer/rlgl.odin` declares the `rlgl` procedures that are used ([development.md](development.md#raylib-under-nix)).
-- Tests live next to the code. A test of a headless package reads the fixtures in `fixtures/snapshots` through `#directory`, so it runs from any working directory, and none changes process-wide state, because `odin test` runs tests in parallel.
+- A snapshot is untrusted input. So that no input can overflow the stack, no procedure in a file of `core/` other than a test calls itself, directly or through other procedures of its package, unless the recursion table below lists it with what bounds its depth, and `tools/corecheck` fails on a cycle that the table does not list and on a listed name that is in no cycle. Code that follows containment, directories, or imports uses a work list. The check follows a call by name, so a call through a procedure value (a callback, a field, or a constant that renames a procedure) is not seen, and a local declaration that shadows a procedure's name hides calls to that procedure in the same procedure. A call into another package cannot lead back, since Odin refuses import cycles.
+- Nothing imports `vendor:raylib/rlgl`, which does not link under nixpkgs' Odin. `core/renderer/rlgl.odin` declares the `rlgl` procedures that are used ([development.md](development.md#raylib-under-nix)). The check refuses that import anywhere in `core/`.
+- Text from a snapshot never reaches Dear ImGui as a format string. Nothing in `core/`, tests included, refers to a procedure of the bindings that has a `#c_vararg` parameter, such as `Text` or `SetTooltip`, whether it calls it or not, and `tools/corecheck` reads those procedures from the bindings' source and fails on a reference. The `*Unformatted` procedures take the text as it is, and `core/ui` uses them. The optional `format` parameters of the numeric widgets are not covered, and `core/` uses none. That such text is never the label of a widget either, where a `##` in it would hide the rest of it (`core/ui/rows.odin`), is not checked.
+- Tests live next to the code. A test of a headless package reads the fixtures in `fixtures/snapshots` through `#directory`, so it runs from any working directory, which no check covers. Nothing in `core/`, tests included, changes the working directory, the environment, the signal handlers, the file mode mask, or the locale, because `odin test` runs tests in parallel and the program installs no signal handler, and `tools/corecheck` fails on a reference to a procedure that does ([the list](../tools/corecheck/references.odin)).
+
+The recursion table lists, by package, the procedures that may recurse and what bounds their depth, and a nested procedure is written after its parents, as `outer.inner`.
+
+| Package | Procedures | What bounds the depth |
+| --- | --- | --- |
+| `core/snapshot` | `parse_value`, `parse_object`, `parse_array` | `enter` fails beyond `max_depth`, which the reader sets to the nesting limit, and the reader checks a line's nesting before it parses the line ([Checks](#checks)); `test_json_bounds_its_recursion` pins the bound |
 
 ## The Reader
 
@@ -144,7 +155,7 @@ Where [contract.md](contract.md) leaves the rule open, the reader decides as fol
 
 - When several things go wrong, the first of `Timed_Out` and `Output_Too_Large` decides, then `Output_Left_Open`, then `Read_Failed`.
 - A run is accepted only when the outcome is `Exited` and `success` is true. The output of every other run is discarded, and no snapshot results.
-- `run` blocks the calling thread and has no cancel hook. The core stops an analyzer only when its timeout passes or its standard output passes the limit. The program installs no signal handler, so a Ctrl-C in a terminal reaches `yggdra` and the analyzer through the terminal's process group, and not through `yggdra`.
+- `run` blocks the calling thread and has no cancel hook. The core stops an analyzer only when its timeout passes or its standard output passes the limit. The program installs no signal handler, and the check refuses the procedures that would ([Packages](#packages)), so a Ctrl-C in a terminal reaches `yggdra` and the analyzer through the terminal's process group, and not through `yggdra`.
 - The Go analyzer stops its own `go` commands on SIGTERM and SIGINT ([go-analyzer.md](go-analyzer.md#exit-status)). SIGKILL cannot be handled, so processes that an analyzer started can outlive it then.
 - The analysis runs on the main thread before the window opens, and a failed analysis opens none.
 
