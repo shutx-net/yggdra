@@ -458,6 +458,11 @@ check_f2_to_3d :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	return check_layout_framed(env)
 }
 
+// The frame draws a line for each imports aggregate that the view draws and whose two ends are two
+// boxes. That is every imports edge of the snapshot with two packages at its ends, because the
+// scripts keep the expansion of the start, where every imports edge is an aggregate of its own, but
+// an edge of a package to itself is an aggregate with one box at both ends, and has no line.
+// Counting the edges would count it.
 check_edges_all :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 	app := env.app
 	if app.state.edge_mode != .All {
@@ -466,11 +471,20 @@ check_edges_all :: proc(env: ^Script_Env) -> (ok: bool, message: string) {
 			app.state.edge_mode,
 		)
 	}
-	if app.r.frame.drawn_edges != app.g.counts.edges[.Imports] {
+	want := 0
+	for a, i in app.state.aggregates {
+		if a.kind == .Imports &&
+		   app.state.aggregate_drawn[i] &&
+		   a.target >= 0 &&
+		   a.source != a.target {
+			want += 1
+		}
+	}
+	if app.r.frame.drawn_edges != want {
 		return false, fmt.tprintf(
-			"the frame drew %d imports edges, want all %d",
+			"the frame drew %d lines, want the %d drawn imports aggregates with two ends",
 			app.r.frame.drawn_edges,
-			app.g.counts.edges[.Imports],
+			want,
 		)
 	}
 	return check_drawn(env)

@@ -66,7 +66,7 @@ wrapped :: proc(text: string) {
 @(private)
 draw_selection_tab :: proc(u: ^Ui, g: ^graph.Graph, s: ^view.State) {
 	d := &u.details
-	view.details_follow(d, s.selection)
+	view.details_follow(d, s)
 	if s.selection.kind == .None {
 		imgui.TextDisabledUnformatted("nothing selected")
 		imgui.TextWrappedUnformatted(
@@ -123,7 +123,8 @@ draw_detail_row :: proc(u: ^Ui, g: ^graph.Graph, s: ^view.State, i: int) -> (hit
 	switch row.kind {
 	case .Title:
 		color := rl.WHITE
-		if row.section >= 0 {
+		// The relationships inside a box have no direction, and a title of theirs stays white.
+		if row.section >= 0 && d.sections[row.section].form != .Aggregated_Inside {
 			color =
 				renderer.COLOR_OUT if d.sections[row.section].direction == .Out else renderer.COLOR_IN
 		}

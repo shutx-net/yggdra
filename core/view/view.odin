@@ -1,7 +1,7 @@
-// Package view holds what the viewer knows about the selection, without a window: what is
-// selected, the role of every package and group to that selection, which imports edges are drawn
-// and which are highlighted, what the camera frames, and whether a press and a release made a
-// click.
+// Package view holds what the viewer knows without a window: what is selected, which boxes are
+// expanded and so shown, which kind of edge is shown, the role of every box to the selection, which
+// aggregated edges are drawn and which are highlighted, what the camera frames, and whether a press
+// and a release made a click.
 //
 // The package is deterministic: it decides no colors and no coordinates, and no ID, name, or
 // context key is interpreted. What it may import, and that nothing in it recurses, are rules of
@@ -9,23 +9,24 @@
 package view
 
 import "../graph"
+import "../snapshot"
 import "core:mem"
 import "core:slice"
 
-// Which imports edges the view draws.
+// Which aggregated edges of the shown kind the view draws.
 Edge_Mode :: enum {
-	Module, // only edges between module packages (external packages are hidden)
-	All, // every imports edge
+	Module, // only edges between boxes of the module (external boxes are hidden)
+	All, // every edge
 	Selection, // only the edges of the selection
 }
 
-// What a package, a group, or a node is to the selection.
+// What a box is to the selection. A box is a group or a node.
 Role :: enum u8 {
 	None,
-	Home, // the package of a selected declaration or method
+	Home, // the box that stands for the selection's package, or for a selection that is hidden
 	Selected,
-	Out, // imported by the selection
-	In, // importing the selection
+	Out, // reached from the selection by following edges of the shown kind
+	In, // reaching the selection
 }
 
 Selection_Kind :: enum {
@@ -40,33 +41,53 @@ Selection :: struct {
 }
 
 // The state of one view of one graph. Free it with destroy_state. It points into the graph, so the
-// graph must outlive it.
+// graph must outlive it. Change it only through the procedures below: each one makes everything
+// that depends on the change again.
+//
+// The boxes are the graph's (groups first, then nodes), and `expanded` has one flag for each of
+// them. `shown` is what the expansion shows and `aggregates` are the edges of `edge_kind` between
+// the visible boxes. The roles, the starts, and the flags of the aggregates follow from those and
+// from the selection.
 State :: struct {
-	g:                ^graph.Graph,
-	selection:        Selection,
-	edge_mode:        Edge_Mode,
-	node_role:        []Role, // per node
-	group_role:       []Role, // per group
-	home:             i32, // the package whose edges are highlighted, or -1
-	hops:             i32, // how many imports edges the roles reach, HOPS_MIN to HOPS_MAX
-	edge_drawn:       []bool, // per edge (position in g.snap.edges); only imports edges can be true
-	edge_highlighted: []bool, // per edge; a drawn imports edge of the home package
-	edge_out:         []bool, // per edge; a highlighted edge on the side of what the selection imports
-	allocator:        mem.Allocator,
+	g:                     ^graph.Graph,
+	selection:             Selection,
+	edge_mode:             Edge_Mode,
+	edge_kind:             snapshot.Edge_Kind, // the kind of edge that is drawn and walked
+	node_role:             []Role, // per node
+	group_role:            []Role, // per group
+	home:                  i32, // the package of a selected node, or -1
+	starts:                [dynamic]i32, // the boxes where the walks of the roles start
+	hops:                  i32, // how many aggregates the roles reach, HOPS_MIN to HOPS_MAX
+	expanded:              []bool, // per box: its children are shown
+	shown:                 graph.Shown, // what `expanded` shows
+	aggregates:            []graph.Aggregate, // the edges of `edge_kind` between visible boxes
+	aggregate_drawn:       []bool, // per aggregate: the edge mode shows it
+	aggregate_highlighted: []bool, // per aggregate: drawn, and within the hops of a start
+	aggregate_out:         []bool, // per aggregate: highlighted, on the side of what the selection reaches
+	version:               int, // changes with every change of the view
+	structure_version:     int, // changes with the shown boxes and the aggregates
+	allocator:             mem.Allocator,
 }
 
-// Makes the state of a graph: nothing selected, the edge mode Module.
+// Makes the state of a graph: nothing selected, the edge mode Module, the edge kind Imports, every
+// directory expanded and every package, type, and interface collapsed, so that the groups and the
+// packages are the visible boxes and the imports edges are the aggregates.
 make_state :: proc(g: ^graph.Graph, allocator := context.allocator) -> (s: State) {
 	s.g = g
 	s.selection = {.None, -1}
+	s.edge_kind = .Imports
 	s.home = -1
 	s.hops = HOPS_DEFAULT
 	s.allocator = allocator
 	s.node_role = make([]Role, len(g.snap.nodes), allocator)
 	s.group_role = make([]Role, len(g.groups), allocator)
-	s.edge_drawn = make([]bool, len(g.snap.edges), allocator)
-	s.edge_highlighted = make([]bool, len(g.snap.edges), allocator)
-	s.edge_out = make([]bool, len(g.snap.edges), allocator)
+	s.starts = make([dynamic]i32, 0, 8, allocator)
+	s.expanded = make([]bool, graph.box_count(g), allocator)
+	for i in 0 ..< len(g.groups) {
+		s.expanded[i] = true
+	}
+	rebuild_shown(&s)
+	rebuild_aggregates(&s)
 	apply(&s)
 	return
 }
@@ -74,9 +95,13 @@ make_state :: proc(g: ^graph.Graph, allocator := context.allocator) -> (s: State
 destroy_state :: proc(s: ^State) {
 	delete(s.node_role, s.allocator)
 	delete(s.group_role, s.allocator)
-	delete(s.edge_drawn, s.allocator)
-	delete(s.edge_highlighted, s.allocator)
-	delete(s.edge_out, s.allocator)
+	delete(s.starts)
+	delete(s.expanded, s.allocator)
+	graph.shown_destroy(&s.shown, s.allocator)
+	graph.aggregates_destroy(s.aggregates, s.allocator)
+	delete(s.aggregate_drawn, s.allocator)
+	delete(s.aggregate_highlighted, s.allocator)
+	delete(s.aggregate_out, s.allocator)
 	s^ = {}
 }
 
@@ -84,136 +109,377 @@ destroy_state :: proc(s: ^State) {
 // that the graph does not have clears the selection.
 select_node :: proc(s: ^State, node: i32) {
 	if node < 0 || int(node) >= len(s.g.snap.nodes) {
-		s.selection = {.None, -1}
+		change_selection(s, {.None, -1})
 	} else {
-		s.selection = {.Node, node}
+		change_selection(s, {.Node, node})
 	}
-	apply(s)
 }
 
 // Selects a group and every package and group below it. A group that the graph does not have
 // clears the selection.
 select_group :: proc(s: ^State, group: i32) {
 	if group < 0 || int(group) >= len(s.g.groups) {
-		s.selection = {.None, -1}
+		change_selection(s, {.None, -1})
 	} else {
-		s.selection = {.Group, group}
+		change_selection(s, {.Group, group})
 	}
-	apply(s)
 }
 
 clear_selection :: proc(s: ^State) {
-	s.selection = {.None, -1}
-	apply(s)
+	change_selection(s, {.None, -1})
+}
+
+@(private)
+change_selection :: proc(s: ^State, selection: Selection) {
+	if s.selection == selection {
+		return
+	}
+	s.selection = selection
+	refresh(s)
 }
 
 set_edge_mode :: proc(s: ^State, mode: Edge_Mode) {
+	if s.edge_mode == mode {
+		return
+	}
 	s.edge_mode = mode
-	apply(s)
+	refresh(s)
 }
 
-// How many imports edges the roles reach from the selection's package: Out for the packages it
-// reaches by following imports edges, In for the packages that reach it.
+// Shows the edges of this kind, and walks them for the roles of the selection.
+set_edge_kind :: proc(s: ^State, kind: snapshot.Edge_Kind) {
+	if s.edge_kind == kind {
+		return
+	}
+	s.edge_kind = kind
+	rebuild_aggregates(s)
+	s.structure_version += 1
+	refresh(s)
+}
+
+// How many aggregates the roles reach from the selection: Out for the boxes it reaches by following
+// edges of the shown kind, In for the boxes that reach it.
 HOPS_MIN :: 1
 HOPS_MAX :: 5
 HOPS_DEFAULT :: 1
 
 // Sets the number of hops, kept within HOPS_MIN and HOPS_MAX.
 set_hops :: proc(s: ^State, hops: i32) {
-	s.hops = clamp(hops, HOPS_MIN, HOPS_MAX)
-	apply(s)
+	clamped := clamp(hops, HOPS_MIN, HOPS_MAX)
+	if s.hops == clamped {
+		return
+	}
+	s.hops = clamped
+	refresh(s)
 }
 
-// Whether a package is a neighbour of the selection: the edge mode Module hides the external
-// packages and their edges.
+// Whether the box is drawn as a box of its own: a root group, or a box that the box holding it
+// shows. A number that is no box is not.
+box_visible :: proc(s: ^State, box: i32) -> bool {
+	return box >= 0 && int(box) < len(s.shown.visible) && s.shown.visible[box]
+}
+
+// Expands or collapses a box: shows what it holds or hides it. A box that cannot expand (one with
+// nothing in it, or no box) and a box that is as asked change nothing. Returns whether the
+// expansion changed. The flag of a hidden box is kept, so what a collapsed package held stays
+// expanded when the package is expanded again.
+set_expanded :: proc(s: ^State, box: i32, expanded: bool) -> bool {
+	if !graph.can_expand(s.g, box) || s.expanded[box] == expanded {
+		return false
+	}
+	s.expanded[box] = expanded
+	reshape(s)
+	return true
+}
+
+// Expands a collapsed box and collapses an expanded one. Returns false, and changes nothing, for a
+// box that cannot expand.
+toggle_expanded :: proc(s: ^State, box: i32) -> bool {
+	if !graph.can_expand(s.g, box) {
+		return false
+	}
+	return set_expanded(s, box, !s.expanded[box])
+}
+
+// Expands every box above a node, so that the node is visible. Returns whether anything changed.
+// A node that the graph lacks changes nothing.
+reveal :: proc(s: ^State, node: i32) -> bool {
+	if node < 0 || int(node) >= len(s.g.snap.nodes) {
+		return false
+	}
+	return reveal_box(s, graph.box_of_node(s.g, node))
+}
+
+// The same for a group: every group above it is expanded, so that the group is visible.
+reveal_group :: proc(s: ^State, group: i32) -> bool {
+	if group < 0 || int(group) >= len(s.g.groups) {
+		return false
+	}
+	return reveal_box(s, graph.box_of_group(s.g, group))
+}
+
 @(private)
-neighbour_shown :: proc(s: ^State, node: i32) -> bool {
-	return !(s.edge_mode == .Module && s.g.snap.nodes[node].external)
+reveal_box :: proc(s: ^State, box: i32) -> bool {
+	changed := false
+	for container := graph.container_box(s.g, box);
+	    container >= 0;
+	    container = graph.container_box(s.g, container) {
+		if !s.expanded[container] {
+			s.expanded[container] = true
+			changed = true
+		}
+	}
+	if changed {
+		reshape(s)
+	}
+	return changed
 }
 
-// Recomputes everything that depends on the selection, the edge mode, and the hops.
+// What an expansion shows, made again from the flags.
+@(private)
+rebuild_shown :: proc(s: ^State) {
+	graph.shown_destroy(&s.shown, s.allocator)
+	s.shown = graph.show(s.g, s.expanded, s.allocator)
+}
+
+// The aggregates of the shown kind between the visible boxes, made again, with their flags.
+@(private)
+rebuild_aggregates :: proc(s: ^State) {
+	graph.aggregates_destroy(s.aggregates, s.allocator)
+	s.aggregates = graph.aggregate(s.g, s.shown.rep, s.edge_kind, s.allocator)
+	delete(s.aggregate_drawn, s.allocator)
+	delete(s.aggregate_highlighted, s.allocator)
+	delete(s.aggregate_out, s.allocator)
+	s.aggregate_drawn = make([]bool, len(s.aggregates), s.allocator)
+	s.aggregate_highlighted = make([]bool, len(s.aggregates), s.allocator)
+	s.aggregate_out = make([]bool, len(s.aggregates), s.allocator)
+}
+
+// After a change of the expansion: what it shows, the aggregates under it, and everything that
+// follows from them.
+@(private)
+reshape :: proc(s: ^State) {
+	rebuild_shown(s)
+	rebuild_aggregates(s)
+	s.structure_version += 1
+	refresh(s)
+}
+
+// Makes the roles and the flags again after a change, and counts the change.
+@(private)
+refresh :: proc(s: ^State) {
+	apply(s)
+	s.version += 1
+}
+
+// Whether the edge mode Module hides a box: an external node, or the external group.
+@(private)
+box_external :: proc(s: ^State, box: i32) -> bool {
+	if group, is_group := graph.box_group(s.g, box); is_group {
+		return s.g.groups[group].external
+	}
+	if node, is_node := graph.box_node(s.g, box); is_node {
+		return s.g.snap.nodes[node].external
+	}
+	return false
+}
+
+// Whether a box is a neighbour of the selection: the edge mode Module hides the external boxes and
+// their edges.
+@(private)
+neighbour_shown :: proc(s: ^State, box: i32) -> bool {
+	return !(s.edge_mode == .Module && box_external(s, box))
+}
+
+@(private)
+role_of :: proc(s: ^State, box: i32) -> Role {
+	if group, is_group := graph.box_group(s.g, box); is_group {
+		return s.group_role[group]
+	}
+	if node, is_node := graph.box_node(s.g, box); is_node {
+		return s.node_role[node]
+	}
+	return .None
+}
+
+@(private)
+set_role :: proc(s: ^State, box: i32, role: Role) {
+	if group, is_group := graph.box_group(s.g, box); is_group {
+		s.group_role[group] = role
+	} else if node, is_node := graph.box_node(s.g, box); is_node {
+		s.node_role[node] = role
+	}
+}
+
+// Adds to `out` every visible box that lies below `box`, the boxes that it holds and the ones that
+// those hold, without recursion: a stack of boxes still to be searched. The boxes of an expanded
+// box are visible, and a collapsed box holds none, so the search ends there.
+@(private)
+collect_visible_below :: proc(s: ^State, box: i32, out: ^[dynamic]i32) {
+	g := s.g
+	stack := make([dynamic]i32, 0, 16, context.temp_allocator)
+	append(&stack, box)
+	for len(stack) > 0 {
+		current := pop(&stack)
+		if group, is_group := graph.box_group(g, current); is_group {
+			for child in g.groups[group].groups {
+				push_if_visible(s, out, &stack, graph.box_of_group(g, child))
+			}
+			for package_node in g.groups[group].packages {
+				push_if_visible(s, out, &stack, graph.box_of_node(g, package_node))
+			}
+		} else if node, is_node := graph.box_node(g, current); is_node {
+			for child in g.children[node] {
+				push_if_visible(s, out, &stack, graph.box_of_node(g, child))
+			}
+		}
+	}
+}
+
+@(private)
+push_if_visible :: proc(s: ^State, out, stack: ^[dynamic]i32, box: i32) {
+	if box_visible(s, box) {
+		append(out, box)
+		append(stack, box)
+	}
+}
+
+// Recomputes everything that depends on the selection, the edge mode, the edge kind, the hops, and
+// the expansion, from the shown boxes and the aggregates, which are already made.
+//
+// The walks start at the boxes of `starts`, and the boxes that they reach get the roles Out and In
+// (In wins when a box is reached both ways). Then the roles of the selection itself are set, so
+// that they win: Selected, or Home for a box that stands for a selection that has no box of its
+// own, or for the package of a selected declaration.
 @(private)
 apply :: proc(s: ^State) {
 	g := s.g
 	slice.zero(s.node_role)
 	slice.zero(s.group_role)
+	clear(&s.starts)
 	s.home = -1
-	reached_out, reached_in: []graph.Reached
+
+	// The starts. In the kind imports, a selected node starts the walks at the box that stands for
+	// its package, because imports edges are between packages; in the other kinds at the box that
+	// stands for the node, and at every visible box below it when it is expanded. A selected group
+	// starts them at its box when that is collapsed, and at the box that stands for it when that is
+	// hidden; an expanded group is a selection without neighbours.
+	own: i32 = -1
 	switch s.selection.kind {
 	case .None:
 	case .Node:
 		node := s.selection.index
-		home := g.package_of[node]
-		if home >= 0 {
+		own = graph.box_of_node(g, node)
+		if home := g.package_of[node]; home >= 0 {
 			s.home = home
-			// The home itself is never in what a walk reaches, so a package that imports itself
-			// stays Selected. A package that is reached both ways is In.
-			reached_out = graph.neighborhood(
-				g,
-				home,
-				.Out,
-				int(s.hops),
-				{.Imports},
-				context.temp_allocator,
-			)
-			reached_in = graph.neighborhood(
-				g,
-				home,
-				.In,
-				int(s.hops),
-				{.Imports},
-				context.temp_allocator,
-			)
-			for reached in reached_out {
-				if neighbour_shown(s, reached.node) {
-					s.node_role[reached.node] = .Out
+			if s.edge_kind == .Imports {
+				append(&s.starts, s.shown.rep[graph.box_of_node(g, home)])
+			} else {
+				append(&s.starts, s.shown.rep[own])
+				if s.shown.rep[own] == own && s.expanded[own] {
+					collect_visible_below(s, own, &s.starts)
 				}
 			}
-			for reached in reached_in {
-				if neighbour_shown(s, reached.node) {
-					s.node_role[reached.node] = .In
-				}
-			}
-			s.node_role[home] = .Home
 		}
-		s.node_role[node] = .Selected
 	case .Group:
-		// The groups are in pre-order, so a group's subtree is the groups that follow it as
-		// long as they are deeper.
-		first := s.selection.index
-		for i := int(first); i < len(g.groups); i += 1 {
-			if i > int(first) && g.groups[i].depth <= g.groups[first].depth {
-				break
+		own = graph.box_of_group(g, s.selection.index)
+		if s.shown.rep[own] != own || !s.expanded[own] {
+			append(&s.starts, s.shown.rep[own])
+		}
+	}
+
+	reached_out, reached_in: []graph.Reached
+	if len(s.starts) > 0 {
+		boxes := graph.box_count(g)
+		reached_out = graph.aggregate_neighborhood(
+			s.aggregates,
+			boxes,
+			s.starts[:],
+			.Out,
+			int(s.hops),
+			context.temp_allocator,
+		)
+		reached_in = graph.aggregate_neighborhood(
+			s.aggregates,
+			boxes,
+			s.starts[:],
+			.In,
+			int(s.hops),
+			context.temp_allocator,
+		)
+		for reached in reached_out {
+			if neighbour_shown(s, reached.node) {
+				set_role(s, reached.node, .Out)
 			}
-			s.group_role[i] = .Selected
-			for package_node in g.groups[i].packages {
-				s.node_role[package_node] = .Selected
+		}
+		for reached in reached_in {
+			if neighbour_shown(s, reached.node) {
+				set_role(s, reached.node, .In)
 			}
 		}
 	}
-	apply_edges(s, reached_out, reached_in)
+
+	// The roles of the selection. A start that is the selection's own box is Selected, and a start
+	// that only stands for it is the home.
+	switch s.selection.kind {
+	case .None:
+	case .Node:
+		// In the kinds other than imports, the boxes below an expanded selection are the selection
+		// too, and they are starts. A hidden selection is stood for by one start.
+		below_is_selected := s.edge_kind != .Imports && s.shown.rep[own] == own
+		for start in s.starts {
+			set_role(s, start, .Selected if start == own || below_is_selected else .Home)
+		}
+		set_role(s, own, .Selected)
+	case .Group:
+		set_role(s, own, .Selected)
+		if len(s.starts) > 0 {
+			if s.starts[0] != own {
+				set_role(s, s.starts[0], .Home)
+			}
+		} else {
+			// An expanded group is selected with every visible box below it, and has no neighbours.
+			below := make([dynamic]i32, 0, 16, context.temp_allocator)
+			collect_visible_below(s, own, &below)
+			for box in below {
+				set_role(s, box, .Selected)
+			}
+		}
+	}
+
+	apply_aggregates(s, reached_out, reached_in)
 }
 
-// Decides, for every imports edge, whether it is drawn, whether it is highlighted, and on which
-// side. It reads the roles, so it runs after them. `reached_out` and `reached_in` are what the
-// walks from the home reached, each with the distance of its shortest way.
+// Decides, for every aggregate, whether it is drawn, whether it is highlighted, and on which side.
+// It reads the roles, so it runs after them. `reached_out` and `reached_in` are what the walks from
+// the starts reached, each with the distance of its shortest way.
 //
-// A drawn edge is highlighted when the walk out takes it (it starts at the home or at a package
-// less than `hops` edges away going out) or the walk in takes it (it ends at the home or at a
-// package less than `hops` edges away going in). With one hop these are the edges that touch the
-// home. An edge that both walks take is on the In side, as a package that both reach is In, unless
-// it starts at the home.
+// What the edge mode draws: Module the aggregates whose boxes are not external, All every one,
+// Selection those that touch a Selected or Home box. An aggregate without a target (unresolved
+// calls) is drawn by the same rules for its source alone. An aggregate whose two ends are one box
+// is flagged like any other, and the renderer draws no line for it: its edges lie inside the box,
+// and the details list them there.
+//
+// A drawn aggregate is highlighted when the walk out takes it (it starts at a start or at a box
+// less than `hops` aggregates away going out) or the walk in takes it (it ends at a start or at a
+// box less than `hops` aggregates away going in). With one hop these are the aggregates that touch
+// a start. An aggregate that both walks take is on the In side, as a box that both reach is In,
+// unless it starts at a start. An aggregate without a target is highlighted, on the Out side, when
+// its source is a start.
 @(private)
-apply_edges :: proc(s: ^State, reached_out, reached_in: []graph.Reached) {
-	g := s.g
-	// The distance from the home of every package that a walk reached: -1 where it did not.
+apply_aggregates :: proc(s: ^State, reached_out, reached_in: []graph.Reached) {
+	// The distance from the starts of every box that a walk reached: -1 where it did not, 0 at the
+	// starts.
 	distance_out, distance_in: []i32
-	if s.home >= 0 {
-		distance_out = make([]i32, len(g.snap.nodes), context.temp_allocator)
-		distance_in = make([]i32, len(g.snap.nodes), context.temp_allocator)
+	if len(s.starts) > 0 {
+		boxes := graph.box_count(s.g)
+		distance_out = make([]i32, boxes, context.temp_allocator)
+		distance_in = make([]i32, boxes, context.temp_allocator)
 		slice.fill(distance_out, -1)
 		slice.fill(distance_in, -1)
-		distance_out[s.home], distance_in[s.home] = 0, 0
+		for start in s.starts {
+			distance_out[start], distance_in[start] = 0, 0
+		}
 		for reached in reached_out {
 			distance_out[reached.node] = reached.distance
 		}
@@ -221,28 +487,32 @@ apply_edges :: proc(s: ^State, reached_out, reached_in: []graph.Reached) {
 			distance_in[reached.node] = reached.distance
 		}
 	}
-	for edge, e in g.snap.edges {
+	for a, i in s.aggregates {
 		drawn, highlighted, out := false, false, false
-		if edge.kind == .Imports && edge.target >= 0 {
-			source, target := g.snap.nodes[edge.source], g.snap.nodes[edge.target]
-			switch s.edge_mode {
-			case .Module:
-				drawn = !source.external && !target.external
-			case .All:
-				drawn = true
-			case .Selection:
-				drawn =
-					is_selection(s.node_role[edge.source]) ||
-					is_selection(s.node_role[edge.target])
-			}
-			if drawn && s.home >= 0 {
-				out_side := distance_out[edge.source] >= 0 && distance_out[edge.source] < s.hops
-				in_side := distance_in[edge.target] >= 0 && distance_in[edge.target] < s.hops
+		has_target := a.target >= 0
+		switch s.edge_mode {
+		case .Module:
+			drawn = !box_external(s, a.source) && (!has_target || !box_external(s, a.target))
+		case .All:
+			drawn = true
+		case .Selection:
+			drawn =
+				is_selection(role_of(s, a.source)) ||
+				(has_target && is_selection(role_of(s, a.target)))
+		}
+		if drawn && len(s.starts) > 0 {
+			if has_target {
+				out_side := distance_out[a.source] >= 0 && distance_out[a.source] < s.hops
+				in_side := distance_in[a.target] >= 0 && distance_in[a.target] < s.hops
 				highlighted = out_side || in_side
-				out = out_side && (edge.source == s.home || !in_side)
+				out = out_side && (distance_out[a.source] == 0 || !in_side)
+			} else {
+				highlighted = distance_out[a.source] == 0
+				out = highlighted
 			}
 		}
-		s.edge_drawn[e], s.edge_highlighted[e], s.edge_out[e] = drawn, highlighted, out
+		s.aggregate_drawn[i], s.aggregate_highlighted[i], s.aggregate_out[i] =
+			drawn, highlighted, out
 	}
 }
 
@@ -252,9 +522,12 @@ is_selection :: proc(role: Role) -> bool {
 	return role == .Selected || role == .Home
 }
 
-// The nodes (packages) and groups the camera frames for the selection, each sorted by index:
-// a selected package with the packages it highlights, a declaration's package, a group alone, or
-// all the root groups without a selection. Free both with delete(_, allocator).
+// The nodes and groups the camera frames for the selection, each sorted by index. Without a
+// selection, all the root groups. For a group that is expanded, the group alone. For a group that
+// is collapsed, and for a node in any kind of edge but imports, the boxes that the walks start at
+// and the boxes with the role Out or In, which are the neighbours that the aggregates reach. For a
+// node in the kind imports, a package with the boxes of its neighbours, and a declaration or a
+// method the box of its package alone. Free both with delete(_, allocator).
 frame_targets :: proc(s: ^State, allocator := context.allocator) -> (nodes, groups: []i32) {
 	g := s.g
 	switch s.selection.kind {
@@ -263,29 +536,66 @@ frame_targets :: proc(s: ^State, allocator := context.allocator) -> (nodes, grou
 			groups = slice.clone(g.roots, allocator)
 		}
 	case .Group:
-		groups = make([]i32, 1, allocator)
-		groups[0] = s.selection.index
+		if len(s.starts) == 0 {
+			groups = make([]i32, 1, allocator)
+			groups[0] = s.selection.index
+			return
+		}
+		nodes, groups = frame_boxes(s, true, allocator)
 	case .Node:
-		if s.home < 0 {
+		if s.home < 0 || len(s.starts) == 0 {
 			return
 		}
-		if s.selection.index != s.home {
-			// A declaration or a method: its package alone.
-			nodes = make([]i32, 1, allocator)
-			nodes[0] = s.home
-			return
+		// A declaration or a method in the kind imports: the box of its package alone.
+		alone := s.edge_kind == .Imports && s.selection.index != s.home
+		nodes, groups = frame_boxes(s, !alone, allocator)
+	}
+	return
+}
+
+// The starts, and with `neighbours` the boxes with the role Out or In, as the nodes and the groups
+// that they are, each sorted.
+@(private)
+frame_boxes :: proc(
+	s: ^State,
+	neighbours: bool,
+	allocator := context.allocator,
+) -> (
+	nodes, groups: []i32,
+) {
+	g := s.g
+	node_list := make([dynamic]i32, 0, 16, context.temp_allocator)
+	group_list := make([dynamic]i32, 0, 4, context.temp_allocator)
+	add :: proc(g: ^graph.Graph, nodes, groups: ^[dynamic]i32, box: i32) {
+		if group, is_group := graph.box_group(g, box); is_group {
+			append(groups, group)
+		} else if node, is_node := graph.box_node(g, box); is_node {
+			append(nodes, node)
 		}
-		// The package and every package that has a role: what it reaches and what reaches it
-		// within the hops. The home is Selected, so no package comes twice.
-		list := make([dynamic]i32, 0, 16, context.temp_allocator)
-		append(&list, s.home)
-		for role, i in s.node_role {
+	}
+	for start in s.starts {
+		add(g, &node_list, &group_list, start)
+	}
+	if neighbours {
+		// The neighbours are visible boxes, since the aggregates join visible boxes only.
+		for role, i in s.group_role {
 			if role == .Out || role == .In {
-				append(&list, i32(i))
+				append(&group_list, i32(i))
 			}
 		}
-		slice.sort(list[:])
-		nodes = slice.clone(list[:], allocator)
+		for role, i in s.node_role {
+			if role == .Out || role == .In {
+				append(&node_list, i32(i))
+			}
+		}
+	}
+	slice.sort(node_list[:])
+	slice.sort(group_list[:])
+	if len(node_list) > 0 {
+		nodes = slice.clone(node_list[:], allocator)
+	}
+	if len(group_list) > 0 {
+		groups = slice.clone(group_list[:], allocator)
 	}
 	return
 }

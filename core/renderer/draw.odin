@@ -459,17 +459,19 @@ box_line_color :: proc(fill: rl.Color, role: view.Role) -> rl.Color {
 // Drawing. Nothing below is covered by a unit test: it needs a window, and the scripted runs of
 // the viewer (`yggdra view --script`) check it. It only applies what the procedures above decide.
 
-// An imports edge, as the boxes at its two ends.
-Edge_Ref :: struct {
-	index:    i32, // the edge, in g.snap.edges
-	from, to: i32, // the boxes of its source and its target, which are packages
+// A line of a frame: an aggregate of the shown kind that joins two boxes that are drawn.
+Line :: struct {
+	aggregate:   i32, // the aggregate, in view.State.aggregates
+	from, to:    i32, // the boxes at its two ends, in the renderer's boxes
+	highlighted: bool,
+	out:         bool, // highlighted, on the side of what the selection reaches
 }
 
 // What the last frame drew, for the scripted runs to check.
 Frame_Record :: struct {
 	meaning:     layout.Meaning, // the layout that was drawn
 	drawn_boxes: int,
-	drawn_edges: int,
+	drawn_edges: int, // the lines
 	fill:        []rl.Color, // per box: the color of its solid
 	labels:      [dynamic]Placed_Label, // the names that were drawn
 }
@@ -480,8 +482,8 @@ Renderer :: struct {
 	g:          ^graph.Graph,
 	boxes:      [layout.Meaning][]Draw_Box, // the same boxes in both meanings, at other heights
 	extents:    [layout.Meaning]Bounds, // the whole layout in each meaning
-	anchors:    [layout.Meaning][][3]f32, // per box: where the edges of a package start and end
-	edges:      []Edge_Ref, // the imports edges
+	anchors:    [layout.Meaning][][3]f32, // per box: where the lines of a box start and end
+	graph_box:  []i32, // per box of the graph (graph.box_count): the index in boxes, or -1
 	texts:      []string, // per box
 	text_width: Text_Width,
 	hovered:    i32, // a box, or -1
@@ -511,14 +513,12 @@ renderer_make :: proc(
 	}
 	for meaning in layout.Meaning {
 		boxes := r.boxes[meaning]
-		// An edge starts and ends at the middle of the top of a package's box, a little above it.
-		// In the flat view that is above the whole layout, so that no box hides a line.
+		// A line starts and ends at the middle of the top of a box (a package's, or a directory's
+		// when that is collapsed), a little above it. In the flat view that is above the whole
+		// layout, so that no box hides a line.
 		top := layouts[meaning].extent.max.z + EDGE_LIFT
 		anchors := make([][3]f32, len(boxes), allocator)
 		for box, i in boxes {
-			if box.is_group {
-				continue
-			}
 			height := top if meaning == .Flat else box.max.y + EDGE_LIFT
 			anchors[i] = {box.center.x, height, box.center.z}
 		}
@@ -531,18 +531,20 @@ renderer_make :: proc(
 	for box, i in boxes {
 		r.texts[i] = box_text(g, box)
 	}
-	edges := make([dynamic]Edge_Ref, 0, len(g.snap.edges), allocator)
-	for edge, e in g.snap.edges {
-		if edge.kind != .Imports || edge.target < 0 {
-			continue
-		}
-		from := node_box(boxes, len(g.groups), edge.source)
-		to := node_box(boxes, len(g.groups), edge.target)
-		if from >= 0 && to >= 0 {
-			append(&edges, Edge_Ref{index = i32(e), from = from, to = to})
+	// The boxes of the graph (the groups, then the nodes) that have a box here: the groups, which
+	// come first in the same order, and the packages. A declaration or a method has none yet.
+	r.graph_box = make([]i32, graph.box_count(g), allocator)
+	for i in 0 ..< len(r.graph_box) {
+		r.graph_box[i] = -1
+	}
+	for i in 0 ..< len(g.groups) {
+		r.graph_box[graph.box_of_group(g, i32(i))] = i32(i)
+	}
+	for node, i in g.snap.nodes {
+		if node.kind == .Package {
+			r.graph_box[graph.box_of_node(g, i32(i))] = node_box(boxes, len(g.groups), i32(i))
 		}
 	}
-	r.edges = edges[:]
 	r.frame.fill = make([]rl.Color, len(boxes), allocator)
 	r.frame.labels.allocator = allocator
 	return
@@ -554,7 +556,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 		delete(r.anchors[meaning], r.allocator)
 	}
 	delete(r.texts, r.allocator)
-	delete(r.edges, r.allocator)
+	delete(r.graph_box, r.allocator)
 	delete(r.frame.fill, r.allocator)
 	delete(r.frame.labels)
 	r^ = {}
@@ -565,11 +567,44 @@ meaning_of :: proc(preset: Camera_Preset) -> layout.Meaning {
 	return .Flat if preset == .Top_Down else .Import_Layer
 }
 
-// The color of a highlighted edge: orange when it leads away from the selection's package (what the
-// selection imports), cyan when it leads to it. The view says which, because with more than one
-// hop an edge need not touch the package.
-edge_highlight_color :: proc(s: ^view.State, edge: int) -> rl.Color {
-	return COLOR_OUT if s.edge_out[edge] else COLOR_IN
+// The color of a highlighted aggregate: orange when it leads away from the selection (what the
+// selection reaches), cyan when it leads to it. The view says which, because with more than one
+// hop an aggregate need not touch the selection.
+edge_highlight_color :: proc(s: ^view.State, aggregate: int) -> rl.Color {
+	return COLOR_OUT if s.aggregate_out[aggregate] else COLOR_IN
+}
+
+// The lines of a frame, in the order that they are drawn: the aggregates that the view draws and
+// that have a line, those that are not highlighted first, so that the highlighted ones lie over
+// them. An aggregate has no line when its two ends are one box (its edges lie inside the box), when
+// it has no target (unresolved calls), or when an end has no box here.
+collect_lines :: proc(r: ^Renderer, s: ^view.State, allocator := context.allocator) -> []Line {
+	lines := make([dynamic]Line, 0, len(s.aggregates), allocator)
+	for pass in 0 ..< 2 {
+		for a, i in s.aggregates {
+			if !s.aggregate_drawn[i] || s.aggregate_highlighted[i] != (pass == 1) {
+				continue
+			}
+			if a.source == a.target || a.source < 0 || a.target < 0 {
+				continue
+			}
+			from, to := r.graph_box[a.source], r.graph_box[a.target]
+			if from < 0 || to < 0 {
+				continue
+			}
+			append(
+				&lines,
+				Line {
+					aggregate = i32(i),
+					from = from,
+					to = to,
+					highlighted = s.aggregate_highlighted[i],
+					out = s.aggregate_out[i],
+				},
+			)
+		}
+	}
+	return lines[:]
 }
 
 // The role of a box to the selection.
@@ -597,20 +632,15 @@ view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 		rl.DrawCubeWiresV(box.center, box.size, box_line_color(r.frame.fill[i], box_role(s, box)))
 	}
 
-	// The edges that are not highlighted first, so that the highlighted ones lie over them.
+	// The lines that are not highlighted come first, so that the highlighted ones lie over them.
 	anchors := r.anchors[meaning]
-	for pass in 0 ..< 2 {
-		for edge in r.edges {
-			if !s.edge_drawn[edge.index] || s.edge_highlighted[edge.index] != (pass == 1) {
-				continue
-			}
-			color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
-			if pass == 1 {
-				color = edge_highlight_color(s, int(edge.index))
-			}
-			rl.DrawLine3D(anchors[edge.from], anchors[edge.to], color)
-			r.frame.drawn_edges += 1
+	for line in collect_lines(r, s, context.temp_allocator) {
+		color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
+		if line.highlighted {
+			color = edge_highlight_color(s, int(line.aggregate))
 		}
+		rl.DrawLine3D(anchors[line.from], anchors[line.to], color)
+		r.frame.drawn_edges += 1
 	}
 	if r.hovered >= 0 && int(r.hovered) < len(boxes) {
 		box := boxes[r.hovered]

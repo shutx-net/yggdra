@@ -2437,16 +2437,17 @@ test_a_highlighted_edge_has_the_color_of_its_side_at_every_hop :: proc(t: ^testi
 	view.select_node(&s, node_index(t, &g, module + "/cmd/tool"))
 	view.set_hops(&s, 2)
 	highlighted := 0
-	for edge, e in g.snap.edges {
-		if s.edge_highlighted[e] {
+	for a, i in s.aggregates {
+		if s.aggregate_highlighted[i] {
 			highlighted += 1
+			edge := g.snap.edges[a.edges[0]]
 			testing.expectf(
 				t,
-				edge_highlight_color(&s, e) == COLOR_OUT,
+				edge_highlight_color(&s, i) == COLOR_OUT,
 				"%s -> %s is %v at two hops from the tool, want the Out color",
 				g.snap.nodes[edge.source].id,
 				g.snap.nodes[edge.target].id,
-				edge_highlight_color(&s, e),
+				edge_highlight_color(&s, i),
 			)
 		}
 	}
@@ -2455,16 +2456,17 @@ test_a_highlighted_edge_has_the_color_of_its_side_at_every_hop :: proc(t: ^testi
 	// Going the other way: shapes is imported by basic, which the tool imports.
 	view.select_node(&s, node_index(t, &g, module + "/shapes"))
 	highlighted = 0
-	for edge, e in g.snap.edges {
-		if s.edge_highlighted[e] {
+	for a, i in s.aggregates {
+		if s.aggregate_highlighted[i] {
 			highlighted += 1
+			edge := g.snap.edges[a.edges[0]]
 			testing.expectf(
 				t,
-				edge_highlight_color(&s, e) == COLOR_IN,
+				edge_highlight_color(&s, i) == COLOR_IN,
 				"%s -> %s is %v at two hops into shapes, want the In color",
 				g.snap.nodes[edge.source].id,
 				g.snap.nodes[edge.target].id,
-				edge_highlight_color(&s, e),
+				edge_highlight_color(&s, i),
 			)
 		}
 	}
@@ -2473,18 +2475,302 @@ test_a_highlighted_edge_has_the_color_of_its_side_at_every_hop :: proc(t: ^testi
 	// One hop is what it was: Out for the edges that start at the package, In for the others.
 	view.set_hops(&s, 1)
 	view.select_node(&s, node_index(t, &g, module))
-	for edge, e in g.snap.edges {
-		if s.edge_highlighted[e] {
+	for a, i in s.aggregates {
+		if s.aggregate_highlighted[i] {
+			edge := g.snap.edges[a.edges[0]]
 			want := COLOR_OUT if edge.source == s.home else COLOR_IN
 			testing.expectf(
 				t,
-				edge_highlight_color(&s, e) == want,
+				edge_highlight_color(&s, i) == want,
 				"%s -> %s is %v at one hop, want %v",
 				g.snap.nodes[edge.source].id,
 				g.snap.nodes[edge.target].id,
-				edge_highlight_color(&s, e),
+				edge_highlight_color(&s, i),
 				want,
 			)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, phase 5: the lines that a frame draws are the aggregates that core/view says are drawn,
+// between the boxes of their ends.
+
+// The text of a line: the two boxes it joins, as the ID of a package and the path of a group, and
+// whether it is highlighted and on the Out side.
+@(private = "file")
+line_text :: proc(r: ^Renderer, g: ^graph.Graph, line: Line) -> string {
+	end :: proc(r: ^Renderer, g: ^graph.Graph, box: i32) -> string {
+		draw := r.boxes[.Flat][box]
+		if draw.is_group {
+			return fmt.tprintf("group %q", g.groups[draw.index].path)
+		}
+		return g.snap.nodes[draw.index].id
+	}
+	return fmt.tprintf(
+		"%s -> %s %s%s",
+		end(r, g, line.from),
+		end(r, g, line.to),
+		"h" if line.highlighted else ".",
+		"o" if line.out else ".",
+	)
+}
+
+@(private = "file")
+line_texts :: proc(r: ^Renderer, g: ^graph.Graph, lines: []Line) -> []string {
+	texts := make([dynamic]string, context.temp_allocator)
+	for line in lines {
+		append(&texts, line_text(r, g, line))
+	}
+	return texts[:]
+}
+
+@(private = "file")
+expect_texts :: proc(t: ^testing.T, got, want: []string, what: string, loc := #caller_location) {
+	testing.expectf(t, slice.equal(got, want), "%s:\ngot  %q\nwant %q", what, got, want, loc = loc)
+}
+
+// A renderer for a fixture, with its layouts, and the state of the view.
+@(private = "file")
+Line_Env :: struct {
+	g:       graph.Graph,
+	flat:    layout.Layout,
+	layered: layout.Layout,
+	r:       Renderer,
+	s:       view.State,
+}
+
+@(private = "file")
+line_env_make :: proc(t: ^testing.T, rel: string) -> (e: ^Line_Env, ok: bool) {
+	g, loaded := load_fixture(t, rel)
+	if !loaded {
+		return nil, false
+	}
+	e = new(Line_Env)
+	e.g = g
+	e.flat = layout.compute(&e.g, .Flat)
+	e.layered = layout.compute(&e.g, .Import_Layer)
+	e.r = renderer_make(&e.g, e.flat, e.layered, fixed_width)
+	e.s = view.make_state(&e.g)
+	return e, true
+}
+
+@(private = "file")
+line_env_destroy :: proc(e: ^Line_Env) {
+	view.destroy_state(&e.s)
+	renderer_destroy(&e.r)
+	layout.destroy(&e.flat)
+	layout.destroy(&e.layered)
+	graph.destroy(&e.g)
+	free(e)
+}
+
+@(test)
+test_the_lines_of_the_imports_kind_are_the_drawn_imports_edges_between_the_packages :: proc(
+	t: ^testing.T,
+) {
+	for rel in FIXTURE_FILES {
+		e, ok := line_env_make(t, rel)
+		if !ok {
+			continue
+		}
+		defer line_env_destroy(e)
+		defer free_all(context.temp_allocator)
+		for mode in view.Edge_Mode {
+			view.set_edge_mode(&e.s, mode)
+			lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+			// The edges that the mode draws, found from the snapshot's edges: no two packages are
+			// joined by more than one imports edge, so one line for each.
+			want := 0
+			for edge in e.g.snap.edges {
+				if edge.kind != .Imports || edge.source == edge.target {
+					continue
+				}
+				source, target := e.g.snap.nodes[edge.source], e.g.snap.nodes[edge.target]
+				if mode != .Module || (!source.external && !target.external) {
+					want += 1
+				}
+			}
+			if mode == .Selection {
+				want = 0 // nothing is selected
+			}
+			testing.expectf(
+				t,
+				len(lines) == want,
+				"%s, %v: %d lines, want %d",
+				rel,
+				mode,
+				len(lines),
+				want,
+			)
+			for line in lines {
+				// The ends of a line are the boxes of the two packages of an imports edge.
+				from, to := e.r.boxes[.Flat][line.from], e.r.boxes[.Flat][line.to]
+				found := false
+				for edge in e.g.snap.edges {
+					found ||=
+						edge.kind == .Imports &&
+						edge.source == from.index &&
+						edge.target == to.index
+				}
+				testing.expectf(
+					t,
+					!from.is_group && !to.is_group && found,
+					"%s, %v: a line from the box %d to the box %d is no imports edge",
+					rel,
+					mode,
+					line.from,
+					line.to,
+				)
+			}
+		}
+	}
+}
+
+@(test)
+test_the_highlighted_lines_come_last_and_carry_the_side_of_their_aggregate :: proc(t: ^testing.T) {
+	e, ok := line_env_make(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+
+	app :: "go:example.com/basic"
+	to_util :: app + " -> " + app + "/internal/util"
+	to_shapes :: app + " -> " + app + "/shapes"
+	tool_to_app :: app + "/cmd/tool -> " + app
+	lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{to_util + " ..", to_shapes + " ..", tool_to_app + " .."},
+		"nothing selected",
+	)
+
+	// Shapes is imported by basic, which the tool imports: two hops in, so both lines highlighted, on
+	// the In side, after the one that is not highlighted.
+	view.select_node(&e.s, node_index(t, &e.g, app + "/shapes"))
+	view.set_hops(&e.s, 2)
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{to_util + " ..", to_shapes + " h.", tool_to_app + " h."},
+		"two hops into shapes",
+	)
+	// What the tool imports, two hops out: every line highlighted leads away.
+	view.select_node(&e.s, node_index(t, &e.g, app + "/cmd/tool"))
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{to_util + " ho", to_shapes + " ho", tool_to_app + " ho"},
+		"two hops out of the tool",
+	)
+	for line in lines {
+		want := COLOR_OUT if line.out else COLOR_IN
+		testing.expect_value(t, edge_highlight_color(&e.s, int(line.aggregate)), want)
+	}
+	// The order: the lines that are not highlighted come before every highlighted line.
+	view.set_hops(&e.s, 1)
+	view.select_node(&e.s, node_index(t, &e.g, app + "/shapes"))
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{to_util + " ..", tool_to_app + " ..", to_shapes + " h."},
+		"one hop into shapes: the highlighted line last",
+	)
+}
+
+@(test)
+test_a_line_joins_the_boxes_that_the_aggregate_has_and_skips_what_has_no_line :: proc(
+	t: ^testing.T,
+) {
+	e, ok := line_env_make(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+
+	// The kind calls under the default expansion: five aggregates, of which the calls inside app and
+	// the unresolved calls have no line, and the one to ext is not drawn in the mode Module.
+	view.set_edge_kind(&e.s, .Calls)
+	testing.expect_value(t, len(e.s.aggregates), 5)
+	lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(t, line_texts(&e.r, &e.g, lines), {"app -> app/sub/dir .."}, "calls, module")
+	view.set_edge_mode(&e.s, .All)
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{"app -> app/sub/dir ..", "app -> ext .."},
+		"calls, all",
+	)
+	// The calls inside a package are aggregates between a box and itself: they are flagged by the
+	// view, as the imports of a package of itself are, and have no line.
+	flagged_self := 0
+	for a, i in e.s.aggregates {
+		if a.source == a.target && e.s.aggregate_drawn[i] {
+			flagged_self += 1
+		}
+	}
+	testing.expect_value(t, flagged_self, 2)
+
+	// An aggregate whose end has no box in the renderer yet (a declaration) has no line either.
+	testing.expect(
+		t,
+		view.set_expanded(&e.s, graph.box_of_node(&e.g, node_index(t, &e.g, "app")), true),
+		"app expands",
+	)
+	lines = collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{"app -> app/sub/dir .."},
+		"calls, all, app expanded: only the call of the package to dir joins two boxes",
+	)
+}
+
+@(test)
+test_a_collapsed_group_is_a_box_with_lines_and_an_anchor_above_it :: proc(t: ^testing.T) {
+	e, ok := line_env_make(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+
+	// The directory sub/dir collapses into one box, which app imports and which imports ext.
+	view.set_edge_mode(&e.s, .All)
+	dir_group := graph.box_of_group(&e.g, 1)
+	testing.expectf(t, e.g.groups[1].path == "sub/dir", "the group 1 is %q", e.g.groups[1].path)
+	testing.expect(t, view.set_expanded(&e.s, dir_group, false), "sub/dir collapses")
+	lines := collect_lines(&e.r, &e.s, context.temp_allocator)
+	expect_texts(
+		t,
+		line_texts(&e.r, &e.g, lines),
+		{`group "sub/dir" -> ext ..`, `app -> group "sub/dir" ..`, "app -> ext .."},
+		"sub/dir collapsed",
+	)
+	// The ends of a line have an anchor in both meanings: at the middle of the box, above its top.
+	for meaning in layout.Meaning {
+		for line in lines {
+			for end in ([?]i32{line.from, line.to}) {
+				box, anchor := e.r.boxes[meaning][end], e.r.anchors[meaning][end]
+				testing.expectf(
+					t,
+					anchor.x == box.center.x && anchor.z == box.center.z && anchor.y > box.max.y,
+					"%v: the anchor of the box %d is %v, over the box %v to %v",
+					meaning,
+					end,
+					anchor,
+					box.min,
+					box.max,
+				)
+			}
 		}
 	}
 }
