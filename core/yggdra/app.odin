@@ -17,6 +17,7 @@ FIXED_FRAME_TIME :: f32(1.0 / 60.0)
 // Everything that one frame needs and the scripted runs read afterwards.
 App :: struct {
 	options:       Options,
+	title:         string, // what the window shows: the snapshot's file, or the analyzed directory
 	g:             ^graph.Graph,
 	layouts:       [layout.Meaning]layout.Layout,
 	r:             renderer.Renderer,
@@ -54,7 +55,7 @@ app_run :: proc(app: ^App, script: Script, has_script: bool) -> int {
 		window_flags += {.VSYNC_HINT}
 	}
 	rl.SetConfigFlags(window_flags)
-	rl.InitWindow(options.width, options.height, fmt.ctprintf("yggdra - %s", options.file))
+	rl.InitWindow(options.width, options.height, fmt.ctprintf("yggdra - %s", app.title))
 	if !rl.IsWindowReady() {
 		fmt.eprintln("yggdra: the window could not be created")
 		return EXIT_FAILURE

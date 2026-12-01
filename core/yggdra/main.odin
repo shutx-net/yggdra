@@ -1,5 +1,6 @@
-// The yggdra program: it reads a snapshot and shows its package import graph (the `view` command).
-// See docs/development.md for the commands and docs/initial-plan.md for the design.
+// The yggdra program: it shows the package import graph of a snapshot that it reads (`view`) or that
+// an analyzer makes (`open`), and saves such a snapshot without showing it (`scan`). See
+// docs/development.md for the commands and docs/initial-plan.md for the design.
 package main
 
 import "../graph"
@@ -30,10 +31,44 @@ run :: proc() -> int {
 		return EXIT_OK
 	case .View:
 		return run_view(options)
+	case .Open:
+		request, status := plan_request(options, working_directory)
+		if status != EXIT_OK {
+			return status
+		}
+		defer destroy_request(&request)
+		return open_command(options, request)
+	case .Scan:
+		request, status := plan_request(options, working_directory)
+		if status != EXIT_OK {
+			return status
+		}
+		defer destroy_request(&request)
+		return scan_command(options, request)
 	case .None:
 		return usage_failure("no command given")
 	}
 	return EXIT_USAGE
+}
+
+// Resolves the directory, the analyzer, and the analyzer's argv of `open` and `scan` from the
+// directories of the process. A directory that cannot be analyzed is a bad command line. When
+// the directory of the executable is unknown, only an analyzer given with --analyzer can be
+// found: analyze says so.
+plan_request :: proc(
+	options: Options,
+	working_directory: string,
+) -> (
+	request: Request,
+	status: int,
+) {
+	executable_directory, _ := os.get_executable_directory(context.allocator)
+	defer delete(executable_directory)
+	planned, usage_error := plan_analysis(options, executable_directory, working_directory)
+	if problem, has_problem := usage_error.?; has_problem {
+		return {}, usage_failure(problem.message)
+	}
+	return planned, EXIT_OK
 }
 
 // Prints a message and the usage on stderr, and returns the status for a bad command line.
@@ -45,9 +80,8 @@ usage_failure :: proc(message: string) -> int {
 	return EXIT_USAGE
 }
 
-// The `view` command: reads the snapshot, builds the graph, both layouts, and the view state
-// before any window opens, so that every failure that does not need the window ends the run
-// first, and then shows it.
+// The `view` command: reads the snapshot before any window opens, so that a snapshot that the
+// reader rejects ends the run first, and then shows it.
 run_view :: proc(options: Options) -> int {
 	loaded, read_error, file_error, ok := snapshot.load_file(options.file)
 	if file_error != nil {
@@ -58,11 +92,19 @@ run_view :: proc(options: Options) -> int {
 		fmt.eprintln(format_snapshot_error(options.file, read_error))
 		return EXIT_FAILURE
 	}
+	return show_snapshot(loaded, options, options.file)
+}
+
+// Shows a snapshot that is in memory: builds the graph, both layouts, and the view state before any
+// window opens, so that every failure that does not need the window ends the run first, and then
+// shows it. Takes over the snapshot: the graph destroys it. `title` names what the window shows.
+show_snapshot :: proc(loaded: snapshot.Snapshot, options: Options, title: string) -> int {
 	g := graph.build(loaded)
 	defer graph.destroy(&g)
 
 	app := App {
 		options = options,
+		title   = title,
 		g       = &g,
 	}
 	app.layouts[.Flat] = layout.compute(&g, .Flat)
