@@ -156,7 +156,7 @@ bin/yggdra help                                                           # the 
 
 - `<dir>` is a directory inside a Go module. Everything after `--` goes to the Go analyzer unchanged ([go-analyzer.md](go-analyzer.md#command-line)). The commands above fix the platform, so that the snapshot does not depend on the machine.
 - The snapshots in `fixtures/snapshots/golden` are in the repository, so `bin/yggdra view fixtures/snapshots/golden/basic.jsonl` runs on any checkout. `fixtures/snapshots/valid/all-features.jsonl` has error diagnostics and shows as `incomplete`.
-- The two real modules of [initial-plan.md §9](initial-plan.md#9-implementation-sequence) are in the module cache, in `$(go env GOMODCACHE)/golang.org/x/tools@v0.52.0` and `$(go env GOMODCACHE)/modernc.org/sqlite@v1.61.1`. `scan` of each gives that snapshot byte for byte. The analysis takes about a second and uses no network.
+- The two real modules of [initial-plan.md §9](initial-plan.md#9-implementation-sequence) are in the module cache, in `$(go env GOMODCACHE)/golang.org/x/tools@v0.52.0` and `$(go env GOMODCACHE)/modernc.org/sqlite@v1.61.1`. `scan` of each gives that snapshot byte for byte. The analysis of x/tools takes about a second and that of sqlite about two and a half, and it uses no network.
 - Without `--frames` and `--script`, the window runs until you close it with its close button, and vsync limits it to 60 frames per second. Escape does not close it. GLFW chooses between Wayland and X11 ([raylib Under Nix](#raylib-under-nix)).
 
 ### Scripted Runs

@@ -3366,7 +3366,7 @@ test_read_real_snapshots :: proc(t: ^testing.T) {
 		edges:       int,
 		diagnostics: int,
 	}
-	for real in ([]Real{{"x-tools-v0.52.0.jsonl", 5361, 2213, 31}, {"modernc-sqlite-v1.61.1.jsonl", 4653, 112, 327}}) {
+	for real in ([]Real{{"x-tools-v0.52.0.jsonl", 6622, 17927, 31}, {"modernc-sqlite-v1.61.1.jsonl", 5054, 26702, 327}}) {
 		path := strings.concatenate({dir, "/", real.file})
 		defer delete(path)
 		start := time.tick_now()

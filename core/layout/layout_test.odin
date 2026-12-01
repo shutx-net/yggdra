@@ -1618,9 +1618,9 @@ test_hash_does_not_depend_on_the_order_of_the_records :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------
 // Cycle 6: the real snapshots.
 
-// The directory that holds the two real snapshots of design Phase 0, which are
-// not in the repository. The test of them is skipped when this variable is not
-// set.
+// The directory that holds the two real snapshots of design Phase 0, as design
+// Phase 3 generated them again with calls. They are not in the repository. The
+// test of them is skipped when this variable is not set.
 @(private = "file")
 REAL_SNAPSHOTS_ENV :: "YGGDRA_REAL_SNAPSHOTS"
 
@@ -1629,8 +1629,11 @@ REAL_SNAPSHOTS_ENV :: "YGGDRA_REAL_SNAPSHOTS"
 @(private = "file")
 REAL_LAYOUT_LIMIT :: 100 * time.Millisecond
 
-// What design Phases 0 and 1 and the graph of design Phase 2 measured on the
-// real snapshots.
+// What design Phases 0 to 3 measured on the real snapshots, which design Phase 3
+// generated again with calls edges and external declaration nodes. The calls
+// reach three external packages in x/tools and one in sqlite that no module
+// package imports, so the packages are more than before, and the groups are the
+// same.
 @(private = "file")
 Real_Snapshot :: struct {
 	file:             string,
@@ -1648,8 +1651,8 @@ test_real_snapshots :: proc(t: ^testing.T) {
 	testing.set_fail_timeout(t, 120 * time.Second)
 
 	real_snapshots := []Real_Snapshot {
-		{"x-tools-v0.52.0.jsonl", 304, 229},
-		{"modernc-sqlite-v1.61.1.jsonl", 48, 15},
+		{"x-tools-v0.52.0.jsonl", 307, 229},
+		{"modernc-sqlite-v1.61.1.jsonl", 49, 15},
 	}
 	for want in real_snapshots {
 		path := strings.concatenate({dir, "/", want.file})
