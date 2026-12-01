@@ -4,16 +4,19 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -33,7 +36,14 @@ var (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	// The core stops an analyzer with SIGTERM, and a user with SIGINT
+	// (docs/contract.md, "Process"). Either ends the context that every go
+	// command runs with. The signals stay caught until run returns, so a second
+	// one changes nothing; the core follows SIGTERM with SIGKILL.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	status := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(status)
 }
 
 // config is everything an analysis needs after the command line, the module,
@@ -54,8 +64,14 @@ type config struct {
 // run is the testable entry point: it analyzes the module that args names and
 // returns the exit status. Nothing reaches stdout unless the whole stream was
 // built and checked.
-func run(args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
+		if code == exitFailed && ctx.Err() != nil {
+			// The analyzer was asked to stop (docs/contract.md, "Process"). That is
+			// why the go command that it ran failed, so it is the reason, whatever
+			// the failure says.
+			format, a = "interrupted", nil
+		}
 		fmt.Fprintf(stderr, "go-analyzer: %s\n", oneLine(fmt.Sprintf(format, a...)))
 		return code
 	}
@@ -116,16 +132,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(exitFailed, "%v", err)
 	}
-	gomodcache, gocache, err := userLocations(goPath, root)
+	gomodcache, gocache, err := userLocations(ctx, goPath, root)
 	if err != nil {
 		return fail(exitFailed, "cannot ask the go command for its locations: %v", err)
 	}
 	env := isolatedEnv(os.Getenv("PATH"), gomodcache, gocache, *goos, *goarch)
-	goroot, goVersion, err := isolatedInfo(goPath, root, env)
+	goroot, goVersion, err := isolatedInfo(ctx, goPath, root, env)
 	if err != nil {
 		return fail(exitFailed, "cannot ask the go command for GOROOT and GOVERSION: %v", err)
 	}
-	if err := checkPlatform(goPath, goroot, env); err != nil {
+	if err := checkPlatform(ctx, goPath, goroot, env); err != nil {
 		var unsupported *platformError
 		if errors.As(err, &unsupported) {
 			return fail(exitInvalid, "the go command does not support GOOS=%s GOARCH=%s: %v", *goos, *goarch, unsupported.err)
@@ -158,9 +174,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Module:     cfg.modulePath,
 		},
 	}
-	g, err := analyze(cfg)
+	g, err := analyze(ctx, cfg)
 	if err != nil {
 		return fail(exitFailed, "internal error: %v", err)
+	}
+	if ctx.Err() != nil {
+		// Stopped while it worked. Even a graph that came out complete is not
+		// written: the core discards the output of an analyzer that it stopped.
+		return fail(exitFailed, "interrupted")
 	}
 	if err := writeStream(stdout, h, g); err != nil {
 		return fail(exitFailed, "%v", err)
@@ -170,11 +191,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // analyze loads the module and builds its graph. A problem in the analyzed
 // source, even one that stops the go command before it lists any package, is a
-// diagnostic of the graph; only a bug of the analyzer is an error.
-func analyze(cfg config) (graph, error) {
+// diagnostic of the graph; only a bug of the analyzer, or a stop that ctx asks
+// for, is an error.
+func analyze(ctx context.Context, cfg config) (graph, error) {
 	rw := rewriter{cfg.root, cfg.goroot, cfg.gomodcache}
-	roots, err := load(cfg)
+	roots, err := load(ctx, cfg)
 	if err != nil {
+		if ctx.Err() != nil {
+			// The go command was stopped, not wrong: no diagnostic, because
+			// nothing about the analyzed source is known.
+			return graph{}, ctx.Err()
+		}
 		return graph{Diagnostics: []diagnostic{loadFailure(rw, err)}}, nil
 	}
 	all := allPackages(roots)

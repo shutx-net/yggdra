@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -83,13 +84,13 @@ func TestRunGoErrors(t *testing.T) {
 	dir := t.TempDir()
 	env := isolatedEnv(os.Getenv("PATH"), "", "", "linux", "amd64")
 
-	_, err = runGo(goPath, dir, env, "env", "-no-such-flag")
+	_, err = runGo(context.Background(), goPath, dir, env, "env", "-no-such-flag")
 	var exitErr *goExitError
 	if !errors.As(err, &exitErr) || exitErr.code == 0 || exitErr.stderr == "" {
 		t.Errorf("a failing go command gave %#v; want a *goExitError with a code and stderr", err)
 	}
 
-	_, err = runGo(filepath.Join(dir, "no-such-go"), dir, env, "env")
+	_, err = runGo(context.Background(), filepath.Join(dir, "no-such-go"), dir, env, "env")
 	if err == nil || errors.As(err, &exitErr) {
 		t.Errorf("a go command that cannot start gave %#v; want a plain error", err)
 	}
@@ -105,7 +106,7 @@ func realGoEnv(t *testing.T, goos, goarch string) (goPath, root string, env []st
 	}
 	root = t.TempDir()
 	writeFile(t, filepath.Join(root, "go.mod"), "module example.com/m\n\ngo 1.27.0\n")
-	gomodcache, gocache, err := userLocations(goPath, root)
+	gomodcache, gocache, err := userLocations(context.Background(), goPath, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func realGoEnv(t *testing.T, goos, goarch string) (goPath, root string, env []st
 
 func TestUserLocationsAndIsolatedInfo(t *testing.T) {
 	goPath, root, env := realGoEnv(t, "linux", "amd64")
-	gomodcache, gocache, err := userLocations(goPath, root)
+	gomodcache, gocache, err := userLocations(context.Background(), goPath, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func TestUserLocationsAndIsolatedInfo(t *testing.T) {
 		t.Errorf("userLocations = %q, %q; want absolute paths", gomodcache, gocache)
 	}
 
-	goroot, goVersion, err := isolatedInfo(goPath, root, env)
+	goroot, goVersion, err := isolatedInfo(context.Background(), goPath, root, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,14 +138,14 @@ func TestUserLocationsAndIsolatedInfo(t *testing.T) {
 func TestIsolatedInfoFailure(t *testing.T) {
 	goPath, root, env := realGoEnv(t, "linux", "amd64")
 	// A directory that does not exist keeps the go command from starting.
-	if _, _, err := isolatedInfo(goPath, filepath.Join(root, "no-such-dir"), env); err == nil {
+	if _, _, err := isolatedInfo(context.Background(), goPath, filepath.Join(root, "no-such-dir"), env); err == nil {
 		t.Error("isolatedInfo in a directory that does not exist succeeded")
 	}
 }
 
 func TestCheckPlatform(t *testing.T) {
 	goPath, root, env := realGoEnv(t, "linux", "amd64")
-	goroot, _, err := isolatedInfo(goPath, root, env)
+	goroot, _, err := isolatedInfo(context.Background(), goPath, root, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +155,7 @@ func TestCheckPlatform(t *testing.T) {
 		{"js", "wasm"},
 	} {
 		env := isolatedEnv(os.Getenv("PATH"), "", "", p.goos, p.goarch)
-		if err := checkPlatform(goPath, goroot, env); err != nil {
+		if err := checkPlatform(context.Background(), goPath, goroot, env); err != nil {
 			t.Errorf("checkPlatform(%s/%s) = %v; want nil", p.goos, p.goarch, err)
 		}
 	}
@@ -163,7 +164,7 @@ func TestCheckPlatform(t *testing.T) {
 		{"foo", "amd64"},
 	} {
 		env := isolatedEnv(os.Getenv("PATH"), "", "", p.goos, p.goarch)
-		err := checkPlatform(goPath, goroot, env)
+		err := checkPlatform(context.Background(), goPath, goroot, env)
 		var perr *platformError
 		if !errors.As(err, &perr) {
 			t.Errorf("checkPlatform(%s/%s) = %v; want a *platformError", p.goos, p.goarch, err)
@@ -171,7 +172,7 @@ func TestCheckPlatform(t *testing.T) {
 	}
 
 	// A GOROOT without a src directory is not a statement about the platform.
-	err = checkPlatform(goPath, filepath.Join(root, "no-goroot"), env)
+	err = checkPlatform(context.Background(), goPath, filepath.Join(root, "no-goroot"), env)
 	var perr *platformError
 	if err == nil || errors.As(err, &perr) {
 		t.Errorf("checkPlatform with a missing GOROOT = %v; want a plain error", err)
@@ -182,7 +183,7 @@ func TestCheckPlatform(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "file")
 	writeFile(t, notADir, "")
 	env = isolatedEnv(os.Getenv("PATH"), "", notADir, "linux", "amd64")
-	err = checkPlatform(goPath, goroot, env)
+	err = checkPlatform(context.Background(), goPath, goroot, env)
 	if err == nil || errors.As(err, &perr) {
 		t.Errorf("checkPlatform with an unusable GOCACHE = %v; want a plain error", err)
 	}

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,7 +12,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const plainGoMod = "module example.com/plain\n\ngo 1.27.0\n"
@@ -19,7 +23,7 @@ const plainGoMod = "module example.com/plain\n\ngo 1.27.0\n"
 // what it wrote to stdout and stderr.
 func runCLI(args ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = run(args, &out, &errOut)
+	code = run(context.Background(), args, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -216,6 +220,199 @@ func TestRunModuleThatNeedsANewerGo(t *testing.T) {
 	}
 }
 
+// interruptedLine is the one line that an analyzer writes to stderr when a signal
+// stopped it.
+const interruptedLine = "go-analyzer: interrupted\n"
+
+// requireInterrupted checks that run ended as a stopped analysis does: status 1,
+// nothing on stdout, and the one line that says why on stderr.
+func requireInterrupted(t *testing.T, code int, stdout, stderr string) {
+	t.Helper()
+	if code != exitFailed {
+		t.Errorf("exit = %d, want %d", code, exitFailed)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want nothing", stdout)
+	}
+	if stderr != interruptedLine {
+		t.Errorf("stderr = %q, want %q", stderr, interruptedLine)
+	}
+}
+
+func TestRunInterrupted(t *testing.T) {
+	dir := newModule(t, plainGoMod)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out, errOut bytes.Buffer
+	code := run(ctx, []string{"-goos", "linux", "-goarch", "amd64", dir}, &out, &errOut)
+	requireInterrupted(t, code, out.String(), errOut.String())
+}
+
+// slowListing puts a go command first on PATH that behaves as the real one, except
+// for the listing that go/packages starts: that one creates the file whose path
+// the function returns, and then takes 20 seconds, as a go list of a large
+// module would, unless it is interrupted. It stops at SIGINT or SIGTERM, as the
+// real go command does, and exits with status 130.
+func slowListing(t *testing.T) (started string) {
+	t.Helper()
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh")
+	}
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started = filepath.Join(t.TempDir(), "listing-started")
+	script := "#!/bin/sh\n" +
+		"case \" $* \" in\n" +
+		"*\" -e -json=\"*)\n" +
+		"  : > " + shellQuote(started) + "\n" +
+		"  sleep 20 &\n" +
+		"  child=$!\n" +
+		"  trap 'kill \"$child\" 2>/dev/null; exit 130' INT TERM\n" +
+		"  wait \"$child\"\n" +
+		"  exit 0\n" +
+		"  ;;\n" +
+		"esac\n" +
+		"exec " + shellQuote(realGo) + " \"$@\"\n"
+	binDir := t.TempDir()
+	writeFile(t, filepath.Join(binDir, "go"), script)
+	if err := os.Chmod(filepath.Join(binDir, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return started
+}
+
+// cancelWhenCreated cancels when the file exists, and ends when ctx does.
+func cancelWhenCreated(ctx context.Context, path string, cancel context.CancelFunc) {
+	for ctx.Err() == nil {
+		if _, err := os.Stat(path); err == nil {
+			cancel()
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestRunCancelledDuringLoad cancels the context while go/packages waits for its
+// listing. The analyzer must interrupt the listing and end at once, with the
+// status and the line of a stopped analysis, and not wait for the 20 seconds
+// that the listing takes.
+func TestRunCancelledDuringLoad(t *testing.T) {
+	started := slowListing(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go cancelWhenCreated(ctx, started, cancel)
+
+	begin := time.Now()
+	var out, errOut bytes.Buffer
+	code := run(ctx, append(slices.Clone(linuxAMD64), fixtureDir(t, "basic")), &out, &errOut)
+	elapsed := time.Since(begin)
+
+	requireInterrupted(t, code, out.String(), errOut.String())
+	if _, err := os.Stat(started); err != nil {
+		t.Errorf("the listing never started: %v", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("the run took %v after the cancellation; the listing takes 20 s unless it is interrupted", elapsed)
+	}
+}
+
+// testMainEnv makes the test binary run as the analyzer: TestMain calls main
+// and the process ends with the status that main gives it. The signal tests
+// start the test binary this way, because a signal can only be sent to a
+// process of its own.
+const testMainEnv = "GO_ANALYZER_TEST_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(testMainEnv) == "1" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func TestSIGTERMStopsAnalysis(t *testing.T) { requireSignalStopsAnalysis(t, syscall.SIGTERM) }
+
+func TestSIGINTStopsAnalysis(t *testing.T) { requireSignalStopsAnalysis(t, syscall.SIGINT) }
+
+// requireSignalStopsAnalysis sends the signal to the analyzer as a process while
+// go/packages waits for its listing. The analyzer must handle the signal: stop the
+// go command, end with status 1 (not die of the signal), write nothing to stdout,
+// and say why in the one line of a stopped analysis.
+func requireSignalStopsAnalysis(t *testing.T, sig os.Signal) {
+	started := slowListing(t)
+	cmd := exec.Command(os.Args[0], append(slices.Clone(linuxAMD64), fixtureDir(t, "basic"))...)
+	cmd.Env = append(os.Environ(), testMainEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The listing has started: the analyzer is waiting for its go command.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("the listing did not start in 15 s; stderr = %q", stderr.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	begin := time.Now()
+	if err := cmd.Process.Signal(sig); err != nil {
+		t.Fatal(err)
+	}
+	err := cmd.Wait()
+	elapsed := time.Since(begin)
+
+	code := cmd.ProcessState.ExitCode() // -1 for a death by a signal
+	if err != nil && code == -1 {
+		t.Errorf("the analyzer died of the signal: %v", err)
+	}
+	requireInterrupted(t, code, stdout.String(), stderr.String())
+	if elapsed > 10*time.Second {
+		t.Errorf("the analyzer took %v to stop; the listing takes 20 s unless it is interrupted", elapsed)
+	}
+}
+
+// TestAnalyzeCancelled checks that a load that was cancelled is an error of the
+// analysis and never the error diagnostic of a complete graph. A diagnostic says
+// something about the analyzed source, and a cancelled load knows nothing of it.
+func TestAnalyzeCancelled(t *testing.T) {
+	goPath, root, env := realGoEnv(t, "linux", "amd64")
+	goroot, goVersion, err := isolatedInfo(context.Background(), goPath, root, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{
+		root:       root,
+		modulePath: "example.com/m",
+		goos:       "linux",
+		goarch:     "amd64",
+		tags:       []string{},
+		goPath:     goPath,
+		env:        env,
+		goroot:     goroot,
+		goVersion:  goVersion,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	g, err := analyze(ctx, cfg)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("analyze with a cancelled context returned %v; want context.Canceled", err)
+	}
+	if len(g.Diagnostics) != 0 || len(g.Nodes) != 0 {
+		t.Errorf("analyze with a cancelled context returned a graph: %+v", g)
+	}
+}
+
 func TestRunInvalidArguments(t *testing.T) {
 	dir := newModule(t, plainGoMod)
 	file := filepath.Join(dir, "file")
@@ -372,7 +569,7 @@ func TestRunFailedWrite(t *testing.T) {
 	for _, limit := range []int{0, 10} {
 		var errOut bytes.Buffer
 		w := &failingWriter{limit: limit}
-		code := run([]string{"-goos", "linux", "-goarch", "amd64", dir}, w, &errOut)
+		code := run(context.Background(), []string{"-goos", "linux", "-goarch", "amd64", dir}, w, &errOut)
 		if code != 1 {
 			t.Errorf("limit %d: exit = %d, want 1", limit, code)
 		}
@@ -410,7 +607,7 @@ func TestGoCommandEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gomodcache, gocache, err := userLocations(realGo, dir)
+	gomodcache, gocache, err := userLocations(context.Background(), realGo, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

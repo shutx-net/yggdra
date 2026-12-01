@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,9 +42,11 @@ func lookGo() (string, error) {
 
 // runGo runs the go command in dir with exactly the environment env and
 // returns its standard output. A non-zero exit returns a *goExitError that
-// carries the trimmed standard error.
-func runGo(goPath, dir string, env []string, args ...string) ([]byte, error) {
-	cmd := exec.Command(goPath, args...)
+// carries the trimmed standard error. When ctx ends, the command is killed:
+// the commands that this function runs are short, so they need no chance to
+// stop on their own.
+func runGo(ctx context.Context, goPath, dir string, env []string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, goPath, args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = nil
@@ -68,9 +71,9 @@ func runGo(goPath, dir string, env []string, args ...string) ([]byte, error) {
 // the build cache. It is the only go invocation that sees the analyzer's own
 // environment, because that is where the user's settings live. GOTOOLCHAIN is
 // local, so the question itself downloads nothing.
-func userLocations(goPath, root string) (gomodcache, gocache string, err error) {
+func userLocations(ctx context.Context, goPath, root string) (gomodcache, gocache string, err error) {
 	env := append(os.Environ(), "GOTOOLCHAIN=local")
-	out, err := runGo(goPath, root, env, "env", "-json", "GOMODCACHE", "GOCACHE")
+	out, err := runGo(ctx, goPath, root, env, "env", "-json", "GOMODCACHE", "GOCACHE")
 	if err != nil {
 		return "", "", err
 	}
@@ -112,8 +115,8 @@ func isolatedEnv(path, gomodcache, gocache, goos, goarch string) []string {
 // isolatedInfo asks the isolated go command for GOROOT and GOVERSION. The
 // version recorded in the header is the one that this command reports, never
 // the version of the toolchain that built the analyzer.
-func isolatedInfo(goPath, root string, env []string) (goroot, goVersion string, err error) {
-	out, err := runGo(goPath, root, env, "env", "-json", "GOROOT", "GOVERSION")
+func isolatedInfo(ctx context.Context, goPath, root string, env []string) (goroot, goVersion string, err error) {
+	out, err := runGo(ctx, goPath, root, env, "env", "-json", "GOROOT", "GOVERSION")
 	if err != nil {
 		return "", "", err
 	}
@@ -142,8 +145,8 @@ func (e *platformError) Unwrap() error { return e.err }
 // the go command does not support the pair, and the result is a
 // *platformError. Any other failure, such as a build cache that cannot be
 // created (exit status 1), is returned as it is.
-func checkPlatform(goPath, goroot string, env []string) error {
-	_, err := runGo(goPath, filepath.Join(goroot, "src"), env,
+func checkPlatform(ctx context.Context, goPath, goroot string, env []string) error {
+	_, err := runGo(ctx, goPath, filepath.Join(goroot, "src"), env,
 		"list", "-e", "-compiled=true", "-buildvcs=false", "-f", "{{.ImportPath}}", "--", "unsafe")
 	var exitErr *goExitError
 	if errors.As(err, &exitErr) && exitErr.code == 2 {

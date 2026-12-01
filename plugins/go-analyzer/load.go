@@ -23,10 +23,14 @@ const loadMode = packages.NeedName | packages.NeedFiles | packages.NeedImports |
 // load loads every package of the module that cfg names, with the pattern ./...
 // from the module's root. A problem in one package is an error of that package;
 // the returned error means that the go command failed before it listed any.
-func load(cfg config) ([]*packages.Package, error) {
+//
+// When ctx ends, go/packages interrupts its go command, kills it if it is still
+// there after 5 seconds, and returns an error. Loading does not stop while it
+// parses and type-checks, which takes no go command.
+func load(ctx context.Context, cfg config) ([]*packages.Package, error) {
 	return packages.Load(&packages.Config{
 		Mode:       loadMode,
-		Context:    context.Background(),
+		Context:    ctx,
 		Dir:        cfg.root,
 		Env:        cfg.env,
 		BuildFlags: buildFlags(cfg.tags),
