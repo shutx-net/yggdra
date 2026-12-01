@@ -132,9 +132,16 @@ test_a_script_needs_an_output_directory_and_has_the_watchdog :: proc(t: ^testing
 		testing.expect_value(t, options.frames, 0)
 		testing.expect_value(t, options.max_seconds, 60.0)
 	}
-	testing.expect_value(t, len(SCRIPT_NAMES), 2)
+	testing.expect_value(t, len(SCRIPT_NAMES), 4)
 	testing.expect_value(t, SCRIPT_NAMES[0], "smoke")
 	testing.expect_value(t, SCRIPT_NAMES[1], "pick")
+	panel, tour := false, false
+	for name in SCRIPT_NAMES {
+		panel ||= name == "panel"
+		tour ||= name == "tour"
+	}
+	testing.expect(t, panel, "panel is one of the scripts")
+	testing.expect(t, tour, "tour is one of the scripts")
 }
 
 @(test)
@@ -270,7 +277,7 @@ test_help_is_not_an_error :: proc(t: ^testing.T) {
 test_the_usage_names_the_commands_and_every_flag :: proc(t: ^testing.T) {
 	usage := usage_text()
 	defer delete(usage)
-	for want in ([?]string{"yggdra view <file>", "yggdra help", "--frames", "--screenshot", "--script", "--out-dir", "--width", "--height", "--max-seconds", "--view", "--select", "smoke", "pick", "exit"}) {
+	for want in ([?]string{"yggdra view <file>", "yggdra help", "--frames", "--screenshot", "--script", "--out-dir", "--width", "--height", "--max-seconds", "--view", "--select", "smoke", "pick", "panel", "tour", "exit"}) {
 		testing.expectf(
 			t,
 			strings.contains(usage, want),

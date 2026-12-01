@@ -28,7 +28,7 @@ WINDOW_HEIGHT_DEFAULT :: 800
 DEFAULT_MAX_SECONDS :: 60.0
 
 // The scripts of `view --script`.
-SCRIPT_NAMES :: [?]string{"smoke", "pick"}
+SCRIPT_NAMES :: [?]string{"smoke", "pick", "panel", "tour"}
 
 Command :: enum {
 	None, // nothing was asked for: a usage error
@@ -42,7 +42,7 @@ Flags :: struct {
 	file:        string `args:"pos=0" usage:"The snapshot to show."`,
 	frames:      int `usage:"Draw this many frames, then exit 0. No input reaches the program."`,
 	screenshot:  string `usage:"Only with --frames: write the last frame to this PNG file."`,
-	script:      string `usage:"Run a built-in script, then exit 0. Needs --out-dir; not with --frames. Scripts: smoke, pick."`,
+	script:      string `usage:"Run a built-in script, then exit 0. Needs --out-dir; not with --frames. Scripts: smoke, pick, panel, tour."`,
 	out_dir:     string `usage:"Only with --script: the directory for its screenshots, created if missing."`,
 	width:       int `usage:"Window width in pixels, 64 to 16384. Default 1280."`,
 	height:      int `usage:"Window height in pixels, 64 to 16384. Default 800."`,

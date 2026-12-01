@@ -563,6 +563,13 @@ meaning_of :: proc(preset: Camera_Preset) -> layout.Meaning {
 	return .Flat if preset == .Top_Down else .Import_Layer
 }
 
+// The color of a highlighted edge: orange when it leads away from the selection's package (what the
+// selection imports), cyan when it leads to it. The view says which, because with more than one
+// hop an edge need not touch the package.
+edge_highlight_color :: proc(s: ^view.State, edge: int) -> rl.Color {
+	return COLOR_OUT if s.edge_out[edge] else COLOR_IN
+}
+
 // The role of a box to the selection.
 box_role :: proc(s: ^view.State, box: Draw_Box) -> view.Role {
 	return s.group_role[box.index] if box.is_group else s.node_role[box.index]
@@ -597,7 +604,7 @@ view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 			}
 			color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
 			if pass == 1 {
-				color = COLOR_OUT if r.g.snap.edges[edge.index].source == s.home else COLOR_IN
+				color = edge_highlight_color(s, int(edge.index))
 			}
 			rl.DrawLine3D(anchors[edge.from], anchors[edge.to], color)
 			r.frame.drawn_edges += 1

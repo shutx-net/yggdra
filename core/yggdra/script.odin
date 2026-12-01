@@ -23,6 +23,7 @@ RESIZE_WAIT_FRAMES :: 120
 // What an action or a check can reach.
 Script_Env :: struct {
 	app:          ^App,
+	script:       ^Script, // the script that is running
 	saved_camera: renderer.Camera_State, // What save_camera stored, for a later check to compare with
 	subject:      i32, // The node that the `pick` script works on
 }
@@ -52,6 +53,21 @@ Target_Kind :: enum {
 	Switch_3d,
 	Mode_All,
 	Left_Panel, // the middle of the left panel
+	Search_Input, // the text input of the left panel
+	Result, // index: the row of the search results
+	Result_Of_Node, // index: a node; the row of the search results that shows it
+	Tree_Node, // index: the node; the middle of its row in the project tree
+	Tree_Node_Arrow, // index: the node; the arrow of its row
+	Tree_Group, // index: the group; the middle of its row
+	Tree_Group_Arrow, // index: the group; the arrow of its row
+	Detail_Entry, // index: n, the n-th entry row of the details; the middle of its row
+	Detail_Entry_Arrow, // index: n; the arrow of that row
+	Detail_Member, // index: n, the n-th member row of the details
+	Detail_Fact, // index: n, the n-th fact of the selection that links somewhere
+	Tab_Selection, // the tabs of the right panel
+	Tab_Snapshot,
+	Hops, // index: the number of hops, 1 to 5; its radio button
+	Right_Panel, // the middle of the right panel
 }
 
 Target :: struct {
@@ -87,9 +103,15 @@ Drag_From :: struct {
 	button: renderer.Mouse_Button,
 }
 
+// Characters typed at the keyboard, one frame for each, with the pointer where it is.
+Type_Text :: struct {
+	text: string,
+}
+
 Input_Op :: union {
 	Move_To,
 	Click,
+	Type_Text,
 	Press_Key,
 	Wheel_At,
 	Drag_From,
@@ -107,9 +129,14 @@ Script_Step :: struct {
 }
 
 Script :: struct {
-	name:    string,
-	steps:   []Script_Step,
-	subject: i32, // the node that the `pick` script works on
+	name:         string,
+	steps:        []Script_Step,
+	subject:      i32, // the node that the `pick` script works on
+	// What the `panel` script works on: a package and a declaration of it, which the tree opens
+	// to, and the text that the search is given.
+	package_node: i32,
+	declaration:  i32, // -1 when the package has none
+	query:        string,
 }
 
 // Builds the script of that name for a graph. error is "" when it worked, else the reason: the
@@ -127,6 +154,10 @@ script_make :: proc(
 		return script_smoke(allocator), ""
 	case "pick":
 		return script_pick(app, allocator)
+	case "panel":
+		return script_panel(app, allocator)
+	case "tour":
+		return script_tour(app, allocator)
 	}
 	return {}, fmt.tprintf("unknown script %q", name)
 }
@@ -1004,6 +1035,15 @@ expand_ops :: proc(
 			)
 			append(frames, renderer.Input_Frame{mouse_pos = point, buttons_released = {.Left}})
 			pointer^ = point
+		case Type_Text:
+			for character in operation.text {
+				frame := renderer.Input_Frame {
+					mouse_pos   = point,
+					typed_count = 1,
+				}
+				frame.typed[0] = character
+				append(frames, frame)
+			}
 		case Press_Key:
 			append(frames, renderer.Input_Frame{mouse_pos = point, keys_pressed = {operation.key}})
 			append(
@@ -1058,7 +1098,7 @@ op_target :: proc(op: Input_Op) -> (target: Target, ok: bool) {
 		return operation.target, true
 	case Drag_From:
 		return operation.target, true
-	case Press_Key:
+	case Type_Text, Press_Key:
 	}
 	return {}, false
 }
@@ -1095,8 +1135,154 @@ resolve_target :: proc(
 		return rect_centre(app.panels.left), true, ""
 	case .Box_Top:
 		return box_top_point(app, target.index)
+	case .Search_Input:
+		if app.panels.search_input == {} {
+			return {}, false, "the panel recorded no search input"
+		}
+		return rect_centre(app.panels.search_input), true, ""
+	case .Result:
+		row, found := recorded_row(app.panels.results[:], i32(target.index))
+		if !found {
+			return {}, false, fmt.tprintf("the panel drew no search result %d", target.index)
+		}
+		return rect_centre(row.rect), true, ""
+	case .Result_Of_Node:
+		results := app.panels.search.results
+		for node, i in results {
+			if int(node) != target.index {
+				continue
+			}
+			row, found := recorded_row(app.panels.results[:], i32(i))
+			if !found {
+				return {}, false, fmt.tprintf("the panel drew no row for the result %d of the node", i)
+			}
+			return rect_centre(row.rect), true, ""
+		}
+		return {}, false, fmt.tprintf("the node %d is not among the %d search results", target.index, len(results))
+	case .Tree_Node:
+		return tree_target(app, .Node, i32(target.index), false)
+	case .Tree_Node_Arrow:
+		return tree_target(app, .Node, i32(target.index), true)
+	case .Tree_Group:
+		return tree_target(app, .Group, i32(target.index), false)
+	case .Tree_Group_Arrow:
+		return tree_target(app, .Group, i32(target.index), true)
+	case .Detail_Entry:
+		return detail_target(app, .Entry, target.index, false)
+	case .Detail_Entry_Arrow:
+		return detail_target(app, .Entry, target.index, true)
+	case .Detail_Member:
+		return detail_target(app, .Member, target.index, false)
+	case .Detail_Fact:
+		row, found := recorded_row(app.panels.fact_rows[:], i32(target.index))
+		if !found {
+			return {}, false, fmt.tprintf("the panel drew no linking fact %d", target.index)
+		}
+		return rect_centre(row.rect), true, ""
+	case .Tab_Selection:
+		if app.panels.tab_selection == {} {
+			return {}, false, "the panel recorded no Selection tab"
+		}
+		return rect_centre(app.panels.tab_selection), true, ""
+	case .Tab_Snapshot:
+		if app.panels.tab_snapshot == {} {
+			return {}, false, "the panel recorded no Snapshot tab"
+		}
+		return rect_centre(app.panels.tab_snapshot), true, ""
+	case .Hops:
+		if target.index < view.HOPS_MIN ||
+		   target.index > view.HOPS_MAX ||
+		   app.panels.hops[target.index] == {} {
+			return {}, false, fmt.tprintf("the panel recorded no button for %d hops", target.index)
+		}
+		return rect_centre(app.panels.hops[target.index]), true, ""
+	case .Right_Panel:
+		return rect_centre(app.panels.right), true, ""
 	}
 	return {}, false, "unknown target"
+}
+
+// The rectangle that a list recorded for a row, when that row was drawn.
+recorded_row :: proc(rows: []ui.Row_Rect, row: i32) -> (found: ui.Row_Rect, ok: bool) {
+	for entry in rows {
+		if entry.row == row {
+			return entry, true
+		}
+	}
+	return {}, false
+}
+
+// The n-th row of a kind in the details of the selection.
+nth_detail_row :: proc(d: ^view.Details, kind: view.Detail_Row_Kind, n: int) -> int {
+	count := 0
+	for row, i in d.rows {
+		if row.kind == kind {
+			if count == n {
+				return i
+			}
+			count += 1
+		}
+	}
+	return -1
+}
+
+// The middle of the n-th entry or member row of the details as the last frame drew it, or the
+// arrow of the entry's row.
+detail_target :: proc(
+	app: ^App,
+	kind: view.Detail_Row_Kind,
+	n: int,
+	arrow: bool,
+) -> (
+	point: [2]f32,
+	ok: bool,
+	message: string,
+) {
+	row := nth_detail_row(&app.panels.details, kind, n)
+	if row < 0 {
+		return {}, false, fmt.tprintf("the details have no %v row %d", kind, n)
+	}
+	drawn, found := recorded_row(app.panels.detail_rows[:], i32(row))
+	if !found {
+		return {}, false, fmt.tprintf("the panel drew no row %d of the details", row)
+	}
+	if arrow {
+		if drawn.arrow == {} {
+			return {}, false, fmt.tprintf("the row %d of the details recorded no arrow", row)
+		}
+		return drawn.arrow, true, ""
+	}
+	return rect_centre(drawn.rect), true, ""
+}
+
+// The middle of the row of a node or a group in the project tree, or its arrow, as the last frame
+// drew it. The row has to be visible: its groups open, and inside the panel.
+tree_target :: proc(
+	app: ^App,
+	kind: view.Row_Kind,
+	index: i32,
+	arrow: bool,
+) -> (
+	point: [2]f32,
+	ok: bool,
+	message: string,
+) {
+	row := view.tree_row_of(&app.panels.tree, kind, index)
+	what := "node" if kind == .Node else "group"
+	if row < 0 {
+		return {}, false, fmt.tprintf("the tree has no row for the %s %d: a row above it is closed", what, index)
+	}
+	drawn, found := recorded_row(app.panels.tree_rows[:], row)
+	if !found {
+		return {}, false, fmt.tprintf("the panel drew no tree row for the %s %d (row %d)", what, index, row)
+	}
+	if arrow {
+		if drawn.arrow == {} {
+			return {}, false, fmt.tprintf("the tree row %d recorded no arrow", row)
+		}
+		return drawn.arrow, true, ""
+	}
+	return rect_centre(drawn.rect), true, ""
 }
 
 // A point of the top of a box that picks that box in the last frame's view: the middle of the top

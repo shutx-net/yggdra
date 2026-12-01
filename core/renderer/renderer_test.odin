@@ -2417,3 +2417,74 @@ test_the_extent_bounds_map_the_layout_to_raylib_coordinates :: proc(t: ^testing.
 		)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Phase 6, cycle 1: the color of a highlighted edge follows its side, at every hop.
+
+@(test)
+test_a_highlighted_edge_has_the_color_of_its_side_at_every_hop :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/basic.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := view.make_state(&g)
+	defer view.destroy_state(&s)
+
+	module :: "go:example.com/basic"
+	// The tool imports basic, which imports util and shapes: every highlighted edge leads away
+	// from the tool, although only one of them starts at it.
+	view.select_node(&s, node_index(t, &g, module + "/cmd/tool"))
+	view.set_hops(&s, 2)
+	highlighted := 0
+	for edge, e in g.snap.edges {
+		if s.edge_highlighted[e] {
+			highlighted += 1
+			testing.expectf(
+				t,
+				edge_highlight_color(&s, e) == COLOR_OUT,
+				"%s -> %s is %v at two hops from the tool, want the Out color",
+				g.snap.nodes[edge.source].id,
+				g.snap.nodes[edge.target].id,
+				edge_highlight_color(&s, e),
+			)
+		}
+	}
+	testing.expect_value(t, highlighted, 3)
+
+	// Going the other way: shapes is imported by basic, which the tool imports.
+	view.select_node(&s, node_index(t, &g, module + "/shapes"))
+	highlighted = 0
+	for edge, e in g.snap.edges {
+		if s.edge_highlighted[e] {
+			highlighted += 1
+			testing.expectf(
+				t,
+				edge_highlight_color(&s, e) == COLOR_IN,
+				"%s -> %s is %v at two hops into shapes, want the In color",
+				g.snap.nodes[edge.source].id,
+				g.snap.nodes[edge.target].id,
+				edge_highlight_color(&s, e),
+			)
+		}
+	}
+	testing.expect_value(t, highlighted, 2)
+
+	// One hop is what it was: Out for the edges that start at the package, In for the others.
+	view.set_hops(&s, 1)
+	view.select_node(&s, node_index(t, &g, module))
+	for edge, e in g.snap.edges {
+		if s.edge_highlighted[e] {
+			want := COLOR_OUT if edge.source == s.home else COLOR_IN
+			testing.expectf(
+				t,
+				edge_highlight_color(&s, e) == want,
+				"%s -> %s is %v at one hop, want %v",
+				g.snap.nodes[edge.source].id,
+				g.snap.nodes[edge.target].id,
+				edge_highlight_color(&s, e),
+				want,
+			)
+		}
+	}
+}

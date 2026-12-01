@@ -6,7 +6,6 @@ package ui
 import imgui "../../third_party/odin-imgui"
 import "../graph"
 import "../renderer"
-import "../snapshot"
 import "../view"
 import "core:fmt"
 import rl "vendor:raylib"
@@ -69,14 +68,78 @@ ui_shutdown :: proc(ctx: ^imgui.Context) {
 // ---------------------------------------------------------------------------
 // The panels.
 
-// What the panels recorded in the last frame, for the scripted runs to read.
+// The bytes of the search text, with the zero that ends it.
+SEARCH_CAPACITY :: 256
+
+// A row of a list that was drawn, and where. A list is clipped to what is visible, so only the
+// visible rows have a rectangle.
+Row_Rect :: struct {
+	row:   i32, // the index into the list that the panel draws from
+	rect:  renderer.Rect,
+	arrow: [2]f32, // where the arrow of a row that opens and closes is, or zero
+}
+
+// The tabs of the right panel.
+Tab :: enum {
+	Selection,
+	Snapshot,
+}
+
+// The panels: what they show comes from the models of core/view that `panels_make` creates, and
+// what they recorded in the last frame is there for the scripted runs to read.
 Ui :: struct {
+	// The models. The panels draw their rows and report clicks, and decide nothing else.
+	search:                                view.Search_State,
+	tree:                                  view.Tree,
+	details:                               view.Details,
+	info:                                  view.Snapshot_Info,
+	search_buffer:                         [SEARCH_CAPACITY]u8, // the text of the search input, zero-terminated
+	// A request to the program: frame the camera on the selection, after a click in a list.
+	frame_request:                         bool,
+	// What the panels recorded in the last frame.
 	left, right, status:                   renderer.Rect, // the Dear ImGui windows as they were placed
 	switch_2d, switch_3d:                  renderer.Rect, // the two radio buttons of the view
 	mode_module, mode_all, mode_selection: renderer.Rect, // the three radio buttons of the edge mode
+	hops:                                  [view.HOPS_MAX + 1]renderer.Rect, // the radio buttons of the hops, by number of hops
+	search_input:                          renderer.Rect,
+	search_active:                         bool, // the search input is being edited
+	results:                               [dynamic]Row_Rect, // the result rows that were drawn
+	tree_rows:                             [dynamic]Row_Rect, // the tree rows that were drawn
+	tab:                                   Tab, // the tab that was drawn
+	tab_selection, tab_snapshot:           renderer.Rect,
+	fact_rows:                             [dynamic]Row_Rect, // the facts of the selection that were drawn
+	detail_rows:                           [dynamic]Row_Rect, // the detail rows that were drawn
+	diagnostic_rows:                       int, // how many diagnostic rows were drawn
+	status_drawn:                          bool, // the Snapshot tab drew the analysis status
 	hover_line:                            [256]u8, // what the status bar says about the hovered box, zero-terminated
 	selection_line:                        [256]u8, // what the status bar says about the selection
 	counts_line:                           [256]u8, // the status bar's counts
+}
+
+// Makes the models of the panels for a graph. Call it once, before the first frame, and free them
+// with panels_destroy. The graph must outlive them.
+panels_make :: proc(u: ^Ui, g: ^graph.Graph) {
+	u.search = view.search_make(g)
+	u.tree = view.tree_make(g)
+	u.details = view.details_make(g)
+	u.info = view.snapshot_info_make(g)
+}
+
+panels_destroy :: proc(u: ^Ui) {
+	view.search_destroy(&u.search)
+	view.tree_destroy(&u.tree)
+	view.details_destroy(&u.details)
+	view.snapshot_info_destroy(&u.info)
+	delete(u.results)
+	delete(u.tree_rows)
+	delete(u.fact_rows)
+	delete(u.detail_rows)
+	u^ = {}
+}
+
+// The text of the search input.
+search_text :: proc(u: ^Ui) -> string {
+	return string(cstring(raw_data(u.search_buffer[:])))
 }
 
 // The box under the pointer, as the status bar names it.
@@ -124,27 +187,6 @@ colored_text :: proc(color: rl.Color, text: cstring) {
 	imgui.PopStyleColor()
 }
 
-// The name of what a node is, for the panels.
-@(private)
-kind_name :: proc(node: snapshot.Node) -> string {
-	if node.kind == .Package && node.external {
-		return "external package"
-	}
-	switch node.kind {
-	case .Package:
-		return "package"
-	case .Type:
-		return "type"
-	case .Interface:
-		return "interface"
-	case .Function:
-		return "function"
-	case .Method:
-		return "method"
-	}
-	return ""
-}
-
 // What the status bar and the right panel call a box.
 box_kind_name :: proc(class: renderer.Box_Class) -> string {
 	switch class {
@@ -169,7 +211,7 @@ ui_draw :: proc(
 	window: [2]f32,
 ) {
 	rects := window_rects(window)
-	draw_left_panel(u, s, camera, rects.left)
+	draw_left_panel(u, g, s, camera, rects.left)
 	draw_right_panel(u, g, s, rects.right)
 	draw_status_bar(u, g, s, camera, hover, rects.status)
 }
@@ -177,40 +219,75 @@ ui_draw :: proc(
 @(private)
 draw_left_panel :: proc(
 	u: ^Ui,
+	g: ^graph.Graph,
 	s: ^view.State,
 	camera: ^renderer.Camera_State,
 	rect: renderer.Rect,
 ) {
 	place_window(rect)
 	if imgui.Begin("View", nil, PANEL_FLAGS) {
-		imgui.TextUnformatted("camera")
-		if imgui.RadioButton("2D top-down", camera.preset == .Top_Down) {
-			camera.preset = .Top_Down
-		}
-		u.switch_2d = item_rect()
-		if imgui.RadioButton("3D import layers", camera.preset == .Orbit) {
-			camera.preset = .Orbit
-		}
-		u.switch_3d = item_rect()
+		draw_search(u, g, s)
 		imgui.Separator()
-
-		imgui.TextUnformatted("imports edges")
-		if imgui.RadioButton("between module packages", s.edge_mode == .Module) {
-			view.set_edge_mode(s, .Module)
-		}
-		u.mode_module = item_rect()
-		if imgui.RadioButton("all, with external packages", s.edge_mode == .All) {
-			view.set_edge_mode(s, .All)
-		}
-		u.mode_all = item_rect()
-		if imgui.RadioButton("of the selection only", s.edge_mode == .Selection) {
-			view.set_edge_mode(s, .Selection)
-		}
-		u.mode_selection = item_rect()
+		draw_view_controls(u, s, camera)
 		imgui.Separator()
+		draw_legend()
+		draw_tree(u, g, s)
+	}
+	u.left = {imgui.GetWindowPos(), imgui.GetWindowPos() + imgui.GetWindowSize()}
+	imgui.End()
+}
 
-		imgui.TextUnformatted("boxes")
-		// The colors of the boxes, lightened to read on the panel.
+// The view, the edges that are drawn, and how far the roles of a selection reach.
+@(private)
+draw_view_controls :: proc(u: ^Ui, s: ^view.State, camera: ^renderer.Camera_State) {
+	imgui.TextUnformatted("view")
+	imgui.SameLine()
+	if imgui.RadioButton("2D", camera.preset == .Top_Down) {
+		camera.preset = .Top_Down
+	}
+	u.switch_2d = item_rect()
+	imgui.SameLine()
+	if imgui.RadioButton("3D import layers", camera.preset == .Orbit) {
+		camera.preset = .Orbit
+	}
+	u.switch_3d = item_rect()
+
+	imgui.TextUnformatted("edges")
+	imgui.SameLine()
+	if imgui.RadioButton("module", s.edge_mode == .Module) {
+		view.set_edge_mode(s, .Module)
+	}
+	u.mode_module = item_rect()
+	imgui.SetItemTooltipUnformatted("imports edges between module packages")
+	imgui.SameLine()
+	if imgui.RadioButton("all", s.edge_mode == .All) {
+		view.set_edge_mode(s, .All)
+	}
+	u.mode_all = item_rect()
+	imgui.SetItemTooltipUnformatted("every imports edge, with the external packages")
+	imgui.SameLine()
+	if imgui.RadioButton("selection", s.edge_mode == .Selection) {
+		view.set_edge_mode(s, .Selection)
+	}
+	u.mode_selection = item_rect()
+	imgui.SetItemTooltipUnformatted("only the imports edges of the selection")
+
+	imgui.TextUnformatted("hops")
+	labels := [?]cstring{"1", "2", "3", "4", "5"}
+	for hops in view.HOPS_MIN ..= view.HOPS_MAX {
+		imgui.SameLine()
+		if imgui.RadioButton(labels[hops - 1], int(s.hops) == hops) {
+			view.set_hops(s, i32(hops))
+		}
+		u.hops[hops] = item_rect()
+		imgui.SetItemTooltipUnformatted("how many imports edges the roles of the selection reach")
+	}
+}
+
+// What the colors and the keys mean, closed until asked for.
+@(private)
+draw_legend :: proc() {
+	if imgui.CollapsingHeader("legend and controls") {
 		colored_text(renderer.mix(renderer.BASE_COLORS[.Group], rl.WHITE, 0.45), "directory")
 		colored_text(
 			renderer.mix(renderer.BASE_COLORS[.Package], rl.WHITE, 0.45),
@@ -220,82 +297,13 @@ draw_left_panel :: proc(
 			renderer.mix(renderer.BASE_COLORS[.External], rl.WHITE, 0.45),
 			"external package",
 		)
-		imgui.TextUnformatted("selection")
 		colored_text(renderer.COLOR_SELECTION, "selected")
 		colored_text(renderer.COLOR_OUT, "what it imports, and those edges")
 		colored_text(renderer.COLOR_IN, "what imports it, and those edges")
-		imgui.Separator()
-
-		imgui.TextUnformatted("controls")
 		imgui.TextWrappedUnformatted(
 			"F2 switches between 2D and 3D.\nLeft drag: orbit in 3D, pan in 2D.\nRight or middle drag: pan.\nWheel: zoom.\nClick a box to select it; click nothing to clear.",
 		)
 	}
-	u.left = {imgui.GetWindowPos(), imgui.GetWindowPos() + imgui.GetWindowSize()}
-	imgui.End()
-}
-
-@(private)
-draw_right_panel :: proc(u: ^Ui, g: ^graph.Graph, s: ^view.State, rect: renderer.Rect) {
-	place_window(rect)
-	if imgui.Begin("Selection", nil, PANEL_FLAGS) {
-		switch s.selection.kind {
-		case .None:
-			imgui.TextDisabled("nothing selected")
-			imgui.TextWrappedUnformatted(
-				"Click a package or a directory in the view to select it.",
-			)
-		case .Node:
-			node := g.snap.nodes[s.selection.index]
-			imgui.TextUnformatted(fmt.ctprintf("kind: %s", kind_name(node)))
-			imgui.TextWrappedUnformatted(fmt.ctprintf("name: %s", node.name))
-			imgui.TextWrappedUnformatted(fmt.ctprintf("ID: %s", node.id))
-			switch {
-			case node.kind == .Package && node.external:
-				imgui.TextUnformatted("external: not in the analyzed module")
-			case node.kind == .Package:
-				imgui.TextWrappedUnformatted(fmt.ctprintf("dir: %s", node.dir))
-			case node.has_loc:
-				imgui.TextWrappedUnformatted(
-					fmt.ctprintf("at: %s:%d:%d", node.loc.file, node.loc.line, node.loc.col),
-				)
-			}
-			if node.kind == .Package {
-				imgui.Separator()
-				imgui.TextUnformatted(
-					fmt.ctprintf("imports: %d", len(g.imports_out[s.selection.index])),
-				)
-				imgui.TextUnformatted(
-					fmt.ctprintf("imported by: %d", len(g.imports_in[s.selection.index])),
-				)
-			} else if s.home >= 0 {
-				imgui.Separator()
-				imgui.TextWrappedUnformatted(
-					fmt.ctprintf(
-						"in the package %s, which is highlighted",
-						g.snap.nodes[s.home].name,
-					),
-				)
-			}
-		case .Group:
-			group := g.groups[s.selection.index]
-			imgui.TextUnformatted("kind: directory")
-			imgui.TextWrappedUnformatted(fmt.ctprintf("name: %s", group.label))
-			imgui.TextWrappedUnformatted(
-				fmt.ctprintf(
-					"path: %s",
-					group.path if group.path != "" else "(the external packages)",
-				),
-			)
-			imgui.Separator()
-			imgui.TextUnformatted(fmt.ctprintf("%d packages directly in it", len(group.packages)))
-			imgui.TextUnformatted(
-				fmt.ctprintf("%d directories directly below it", len(group.groups)),
-			)
-		}
-	}
-	u.right = {imgui.GetWindowPos(), imgui.GetWindowPos() + imgui.GetWindowSize()}
-	imgui.End()
 }
 
 @(private)

@@ -76,6 +76,8 @@ app_run :: proc(app: ^App, script: Script, has_script: bool) -> int {
 		renderer.measure_text_width,
 	)
 	defer renderer.renderer_destroy(&app.r)
+	ui.panels_make(&app.panels, app.g)
+	defer ui.panels_destroy(&app.panels)
 	app.camera = renderer.camera_initial()
 	app.camera.preset = options.preset
 	app.window = {f32(rl.GetScreenWidth()), f32(rl.GetScreenHeight())}
@@ -87,8 +89,10 @@ app_run :: proc(app: ^App, script: Script, has_script: bool) -> int {
 // The frame loop.
 run_frames :: proc(app: ^App, script: Script, has_script: bool, interactive: bool) -> int {
 	options := app.options
+	running := script
 	env := Script_Env {
 		app     = app,
+		script  = &running,
 		subject = script.subject,
 	}
 	runner := runner_make(script, options.out_dir)
@@ -205,8 +209,12 @@ app_frame :: proc(app: ^App, input: renderer.Input_Frame, capture_path: string) 
 	}
 	// A change of the preset (F2 or the panel) changes the layout that the view shows, so the
 	// camera frames the selection, or the whole layout, again. A resized window changes the view
-	// rectangle, and a camera that the user has not moved since its fit follows it.
-	if app.camera.preset != app.fit_preset || (app.fitted && window != app.fit_window) {
+	// rectangle, and a camera that the user has not moved since its fit follows it. A click in a
+	// list of the panels selected something, and asks for the camera to frame it.
+	if app.camera.preset != app.fit_preset ||
+	   (app.fitted && window != app.fit_window) ||
+	   app.panels.frame_request {
+		app.panels.frame_request = false
 		app_frame_selection(app)
 	}
 	app.raylib_camera = renderer.camera_to_raylib(app.camera, window, app.rects.view)

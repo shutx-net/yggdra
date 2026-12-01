@@ -48,8 +48,10 @@ State :: struct {
 	node_role:        []Role, // per node
 	group_role:       []Role, // per group
 	home:             i32, // the package whose edges are highlighted, or -1
+	hops:             i32, // how many imports edges the roles reach, HOPS_MIN to HOPS_MAX
 	edge_drawn:       []bool, // per edge (position in g.snap.edges); only imports edges can be true
 	edge_highlighted: []bool, // per edge; a drawn imports edge of the home package
+	edge_out:         []bool, // per edge; a highlighted edge on the side of what the selection imports
 	allocator:        mem.Allocator,
 }
 
@@ -58,11 +60,13 @@ make_state :: proc(g: ^graph.Graph, allocator := context.allocator) -> (s: State
 	s.g = g
 	s.selection = {.None, -1}
 	s.home = -1
+	s.hops = HOPS_DEFAULT
 	s.allocator = allocator
 	s.node_role = make([]Role, len(g.snap.nodes), allocator)
 	s.group_role = make([]Role, len(g.groups), allocator)
 	s.edge_drawn = make([]bool, len(g.snap.edges), allocator)
 	s.edge_highlighted = make([]bool, len(g.snap.edges), allocator)
+	s.edge_out = make([]bool, len(g.snap.edges), allocator)
 	apply(&s)
 	return
 }
@@ -72,6 +76,7 @@ destroy_state :: proc(s: ^State) {
 	delete(s.group_role, s.allocator)
 	delete(s.edge_drawn, s.allocator)
 	delete(s.edge_highlighted, s.allocator)
+	delete(s.edge_out, s.allocator)
 	s^ = {}
 }
 
@@ -107,6 +112,18 @@ set_edge_mode :: proc(s: ^State, mode: Edge_Mode) {
 	apply(s)
 }
 
+// How many imports edges the roles reach from the selection's package: Out for the packages it
+// reaches by following imports edges, In for the packages that reach it.
+HOPS_MIN :: 1
+HOPS_MAX :: 5
+HOPS_DEFAULT :: 1
+
+// Sets the number of hops, kept within HOPS_MIN and HOPS_MAX.
+set_hops :: proc(s: ^State, hops: i32) {
+	s.hops = clamp(hops, HOPS_MIN, HOPS_MAX)
+	apply(s)
+}
+
 // Whether a package is a neighbour of the selection: the edge mode Module hides the external
 // packages and their edges.
 @(private)
@@ -114,13 +131,14 @@ neighbour_shown :: proc(s: ^State, node: i32) -> bool {
 	return !(s.edge_mode == .Module && s.g.snap.nodes[node].external)
 }
 
-// Recomputes everything that depends on the selection and the edge mode.
+// Recomputes everything that depends on the selection, the edge mode, and the hops.
 @(private)
 apply :: proc(s: ^State) {
 	g := s.g
 	slice.zero(s.node_role)
 	slice.zero(s.group_role)
 	s.home = -1
+	reached_out, reached_in: []graph.Reached
 	switch s.selection.kind {
 	case .None:
 	case .Node:
@@ -128,15 +146,32 @@ apply :: proc(s: ^State) {
 		home := g.package_of[node]
 		if home >= 0 {
 			s.home = home
-			for target in g.imports_out[home] {
-				if neighbour_shown(s, target) {
-					s.node_role[target] = .Out
+			// The home itself is never in what a walk reaches, so a package that imports itself
+			// stays Selected. A package that is reached both ways is In.
+			reached_out = graph.neighborhood(
+				g,
+				home,
+				.Out,
+				int(s.hops),
+				{.Imports},
+				context.temp_allocator,
+			)
+			reached_in = graph.neighborhood(
+				g,
+				home,
+				.In,
+				int(s.hops),
+				{.Imports},
+				context.temp_allocator,
+			)
+			for reached in reached_out {
+				if neighbour_shown(s, reached.node) {
+					s.node_role[reached.node] = .Out
 				}
 			}
-			// A package that imports the home and is imported by it is In.
-			for source in g.imports_in[home] {
-				if neighbour_shown(s, source) {
-					s.node_role[source] = .In
+			for reached in reached_in {
+				if neighbour_shown(s, reached.node) {
+					s.node_role[reached.node] = .In
 				}
 			}
 			s.node_role[home] = .Home
@@ -156,16 +191,38 @@ apply :: proc(s: ^State) {
 			}
 		}
 	}
-	apply_edges(s)
+	apply_edges(s, reached_out, reached_in)
 }
 
-// Decides, for every imports edge, whether it is drawn and whether it is highlighted. It reads the
-// roles, so it runs after them.
+// Decides, for every imports edge, whether it is drawn, whether it is highlighted, and on which
+// side. It reads the roles, so it runs after them. `reached_out` and `reached_in` are what the
+// walks from the home reached, each with the distance of its shortest way.
+//
+// A drawn edge is highlighted when the walk out takes it (it starts at the home or at a package
+// less than `hops` edges away going out) or the walk in takes it (it ends at the home or at a
+// package less than `hops` edges away going in). With one hop these are the edges that touch the
+// home. An edge that both walks take is on the In side, as a package that both reach is In, unless
+// it starts at the home.
 @(private)
-apply_edges :: proc(s: ^State) {
+apply_edges :: proc(s: ^State, reached_out, reached_in: []graph.Reached) {
 	g := s.g
+	// The distance from the home of every package that a walk reached: -1 where it did not.
+	distance_out, distance_in: []i32
+	if s.home >= 0 {
+		distance_out = make([]i32, len(g.snap.nodes), context.temp_allocator)
+		distance_in = make([]i32, len(g.snap.nodes), context.temp_allocator)
+		slice.fill(distance_out, -1)
+		slice.fill(distance_in, -1)
+		distance_out[s.home], distance_in[s.home] = 0, 0
+		for reached in reached_out {
+			distance_out[reached.node] = reached.distance
+		}
+		for reached in reached_in {
+			distance_in[reached.node] = reached.distance
+		}
+	}
 	for edge, e in g.snap.edges {
-		drawn, highlighted := false, false
+		drawn, highlighted, out := false, false, false
 		if edge.kind == .Imports && edge.target >= 0 {
 			source, target := g.snap.nodes[edge.source], g.snap.nodes[edge.target]
 			switch s.edge_mode {
@@ -178,9 +235,14 @@ apply_edges :: proc(s: ^State) {
 					is_selection(s.node_role[edge.source]) ||
 					is_selection(s.node_role[edge.target])
 			}
-			highlighted = drawn && s.home >= 0 && (edge.source == s.home || edge.target == s.home)
+			if drawn && s.home >= 0 {
+				out_side := distance_out[edge.source] >= 0 && distance_out[edge.source] < s.hops
+				in_side := distance_in[edge.target] >= 0 && distance_in[edge.target] < s.hops
+				highlighted = out_side || in_side
+				out = out_side && (edge.source == s.home || !in_side)
+			}
 		}
-		s.edge_drawn[e], s.edge_highlighted[e] = drawn, highlighted
+		s.edge_drawn[e], s.edge_highlighted[e], s.edge_out[e] = drawn, highlighted, out
 	}
 }
 
@@ -213,27 +275,17 @@ frame_targets :: proc(s: ^State, allocator := context.allocator) -> (nodes, grou
 			nodes[0] = s.home
 			return
 		}
-		// The package and the neighbours that have a role. A neighbour that imports and is
-		// imported, or the package itself when it imports itself, would come twice.
-		list := make(
-			[dynamic]i32,
-			0,
-			1 + len(g.imports_out[s.home]) + len(g.imports_in[s.home]),
-			context.temp_allocator,
-		)
+		// The package and every package that has a role: what it reaches and what reaches it
+		// within the hops. The home is Selected, so no package comes twice.
+		list := make([dynamic]i32, 0, 16, context.temp_allocator)
 		append(&list, s.home)
-		for neighbour in g.imports_out[s.home] {
-			if s.node_role[neighbour] != .None {
-				append(&list, neighbour)
-			}
-		}
-		for neighbour in g.imports_in[s.home] {
-			if s.node_role[neighbour] != .None {
-				append(&list, neighbour)
+		for role, i in s.node_role {
+			if role == .Out || role == .In {
+				append(&list, i32(i))
 			}
 		}
 		slice.sort(list[:])
-		nodes = slice.clone(slice.unique(list[:]), allocator)
+		nodes = slice.clone(list[:], allocator)
 	}
 	return
 }
