@@ -89,17 +89,26 @@ find_header :: proc(lines: []string, header: string) -> int {
 	return -1
 }
 
-// The trimmed cells of a row: the text between its pipes, without the one at each end.
+// The trimmed cells of a row: the text between its pipes, without the one at each end. A pipe
+// that follows a backslash is part of its cell, written as it is in the document (Markdown's
+// escape for a pipe in a cell), so it is no end of a cell, and no closing pipe of the row.
 @(private = "file")
 split_cells :: proc(row: string) -> []string {
 	body := strings.trim_right_space(row)
 	body = strings.trim_prefix(body, "|")
-	body = strings.trim_suffix(body, "|")
-	cells := strings.split(body, "|")
-	for &cell in cells {
-		cell = strings.trim_space(cell)
+	if strings.has_suffix(body, "|") && !strings.has_suffix(body, "\\|") {
+		body = body[:len(body) - 1]
 	}
-	return cells
+	cells: [dynamic]string
+	start := 0
+	for i in 0 ..< len(body) {
+		if body[i] == '|' && (i == 0 || body[i - 1] != '\\') {
+			append(&cells, strings.trim_space(body[start:i]))
+			start = i + 1
+		}
+	}
+	append(&cells, strings.trim_space(body[start:]))
+	return cells[:]
 }
 
 @(private = "file")

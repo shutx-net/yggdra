@@ -10,7 +10,8 @@ import "core:strings"
 // table of docs/core.md lists all the procedures of the cycle. The rule follows names, not types:
 // a use of a name is an edge to the procedure that the name resolves to by Odin's scopes, however
 // the name is used, so a call, a procedure group's member, and a procedure that is only passed on
-// all count. The list of procedures that may recurse is only in the table.
+// all count. So does the procedure that a deferred attribute of a procedure names, which runs when
+// a call of the procedure ends. The list of procedures that may recurse is only in the table.
 
 // A procedure the rule follows: a constant declaration of a procedure literal or of a procedure
 // group, at the scope of a file or in the own region of another such declaration.
@@ -25,6 +26,7 @@ Proc_Node :: struct {
 	file_private: bool, // at the scope of a file only
 	children:     [dynamic]int, // the nodes declared in its own region
 	uses:         []string, // the names of its own region that it does not declare, once each
+	deferred:     []string, // the names that its deferred attributes give, once each
 	callees:      [dynamic]int,
 }
 
@@ -41,14 +43,15 @@ Region :: struct {
 	declared: map[string]struct{}, // the names that the region declares itself
 	used:     [dynamic]string, // every name in a position that is a use, in order, with repeats
 	nested:   [dynamic]Nested,
-	not_uses: map[rawptr]struct{}, // identifiers that are no use: labels and the members of an enum
+	not_uses: map[rawptr]struct{}, // identifiers that are no use: labels, fields, enum members
 }
 
 // A constant procedure declaration in the own region of a node.
 @(private = "file")
 Nested :: struct {
-	name:  ^ast.Ident,
-	value: ^ast.Expr,
+	name:       ^ast.Ident,
+	value:      ^ast.Expr,
+	attributes: []^ast.Attribute, // of the declaration
 }
 
 // Runs the recursion rule on the parsed sources of the packages and the rows of the recursion
@@ -244,6 +247,7 @@ collect_file_scope :: proc(graph: ^Graph, source_index: int) {
 							value = s.values[i],
 							parent = -1,
 							file_private = private_decl,
+							deferred = deferred_names(s.attributes[:]),
 						},
 					)
 					same_name := graph.file_scope[name.name]
@@ -298,6 +302,32 @@ has_file_private_tag :: proc(file: ^ast.File) -> bool {
 		}
 	}
 	return false
+}
+
+// The names that the deferred attributes of a declaration give, once each, in order: the value of
+// each `deferred_in`, `deferred_out`, `deferred_in_out`, `deferred_none`, or other key that starts
+// with `deferred_`, when the value is a plain name. A value that is a selector into another
+// package names a procedure that cannot lead back, since Odin refuses import cycles.
+@(private = "file")
+deferred_names :: proc(attributes: []^ast.Attribute) -> []string {
+	names: [dynamic]string
+	for attribute in attributes {
+		for element in attribute.elems {
+			pair, is_pair := element.derived.(^ast.Field_Value)
+			if !is_pair {
+				continue
+			}
+			key, key_is_ident := pair.field.derived.(^ast.Ident)
+			if !key_is_ident || !strings.has_prefix(key.name, "deferred_") {
+				continue
+			}
+			value, value_is_ident := pair.value.derived.(^ast.Ident)
+			if value_is_ident && !slice.contains(names[:], value.name) {
+				append(&names, value.name)
+			}
+		}
+	}
+	return names[:]
 }
 
 // Whether the attributes hold `private = "file"`. `@(private)` makes a declaration private to the
@@ -358,6 +388,7 @@ scan_region :: proc(graph: ^Graph, index: int) {
 				line = nested.name.pos.line,
 				value = nested.value,
 				parent = index,
+				deferred = deferred_names(nested.attributes),
 			},
 		)
 		append(&graph.nodes[index].children, child)
@@ -402,9 +433,16 @@ visit_region :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		return nil
 	case ^ast.Value_Decl:
 		return visit_value_decl(visitor, region, n)
+	case ^ast.Proc_Lit:
+		// The parameters and the results of a literal are declared in its body. The fields of a
+		// procedure type, a struct, a union, and a bit field are neither declarations nor uses.
+		if n.type != nil {
+			declare_fields(region, n.type.params)
+			declare_fields(region, n.type.results)
+		}
 	case ^ast.Field:
 		for name in n.names {
-			declare(region, name)
+			not_a_use(region, name)
 		}
 	case ^ast.Poly_Type:
 		if n.type != nil {
@@ -441,9 +479,22 @@ visit_region :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 			not_a_use(region, member)
 		}
 	case ^ast.Bit_Field_Field:
-		declare(region, n.name)
+		not_a_use(region, n.name)
 	}
 	return visitor
+}
+
+// Declares the names of the fields of a parameter list or a result list, which may be nil.
+@(private = "file")
+declare_fields :: proc(region: ^Region, fields: ^ast.Field_List) {
+	if fields == nil {
+		return
+	}
+	for field in fields.list {
+		for name in field.names {
+			declare(region, name)
+		}
+	}
 }
 
 // A declaration of the region. A constant whose value is a procedure literal or a procedure group
@@ -470,7 +521,10 @@ visit_value_decl :: proc(
 
 	for name, i in decl.names {
 		if ident, is_node := node_of(decl, i); is_node {
-			append(&region.nested, Nested{name = ident, value = decl.values[i]})
+			append(
+				&region.nested,
+				Nested{name = ident, value = decl.values[i], attributes = decl.attributes[:]},
+			)
 		} else {
 			declare(region, name)
 		}
@@ -497,7 +551,8 @@ declare :: proc(region: ^Region, expr: ^ast.Expr) {
 	}
 }
 
-// Marks an identifier that is a label or the name of an enum's member, which no scope resolves.
+// Marks an identifier that is a label, or the name of a field or of an enum's member, which no scope
+// resolves.
 @(private = "file")
 not_a_use :: proc(region: ^Region, expr: ^ast.Expr) {
 	if expr == nil {
@@ -508,39 +563,52 @@ not_a_use :: proc(region: ^Region, expr: ^ast.Expr) {
 	}
 }
 
-// Gives a node an edge to what each name of its own region resolves to: the nodes of that name
-// declared in the node or in the nearest of its parents that declares one, else those at the scope
-// of its own file, else those of the other files that are not private to their file.
+// Gives a node an edge to what each name of its own region resolves to, and to what each name of
+// its deferred attributes resolves to. Odin resolves an attribute where the declaration is, so
+// the names of the region do not hide a deferred name, and the search for it starts in the node's
+// parent.
 @(private = "file")
 resolve_uses :: proc(graph: ^Graph, index: int) {
 	for name in graph.nodes[index].uses {
-		found := false
-		for scope := index; scope >= 0 && !found; scope = graph.nodes[scope].parent {
-			for child in graph.nodes[scope].children {
-				if graph.nodes[child].name == name {
-					add_edge(graph, index, child)
-					found = true
-				}
-			}
-		}
-		if found {
-			continue
-		}
+		resolve_name(graph, index, index, name)
+	}
+	for name in graph.nodes[index].deferred {
+		resolve_name(graph, index, graph.nodes[index].parent, name)
+	}
+}
 
-		candidates := graph.file_scope[name]
-		for candidate in candidates {
-			if graph.nodes[candidate].source == graph.nodes[index].source {
-				add_edge(graph, index, candidate)
+// Gives the node `from` an edge to what the name resolves to when the search starts in the node
+// `scope` (-1 for the scope of the file): the nodes of that name declared in the scope or in the
+// nearest of its parents that declares one, else those at the scope of the file of `from`, else
+// those of the other files that are not private to their file.
+@(private = "file")
+resolve_name :: proc(graph: ^Graph, from, scope: int, name: string) {
+	found := false
+	for current := scope; current >= 0 && !found; current = graph.nodes[current].parent {
+		for child in graph.nodes[current].children {
+			if graph.nodes[child].name == name {
+				add_edge(graph, from, child)
 				found = true
 			}
 		}
-		if found {
-			continue
+	}
+	if found {
+		return
+	}
+
+	candidates := graph.file_scope[name]
+	for candidate in candidates {
+		if graph.nodes[candidate].source == graph.nodes[from].source {
+			add_edge(graph, from, candidate)
+			found = true
 		}
-		for candidate in candidates {
-			if !graph.nodes[candidate].file_private {
-				add_edge(graph, index, candidate)
-			}
+	}
+	if found {
+		return
+	}
+	for candidate in candidates {
+		if !graph.nodes[candidate].file_private {
+			add_edge(graph, from, candidate)
 		}
 	}
 }

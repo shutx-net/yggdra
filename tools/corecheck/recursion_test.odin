@@ -1,5 +1,6 @@
 package corecheck
 
+import "core:strings"
 import "core:testing"
 
 // The tests of the recursion rule, on trees written out in memory. A source is written in a raw
@@ -872,6 +873,452 @@ f :: proc() {
 `),
 	)
 	expect_findings(t, tree, {})
+}
+
+@(test)
+test_a_field_of_a_local_type_does_not_hide_a_call :: proc(t: ^testing.T) {
+	// place declares a struct with a field named place and calls place. The field is no declaration
+	// of the procedure's own, so the call is a call of the procedure.
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+place :: proc(n: int) -> int {
+	Item :: struct {
+		place: int,
+	}
+	item := Item{}
+	if n > 0 {
+		item.place = place(n - 1)
+	}
+	return item.place
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {"core/a/a.odin:3: recursion: core/a: place" + SELF})
+
+	// The same for a field of a bit field and of a struct inside a union.
+	tree = fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+place :: proc(n: int) {
+	B :: bit_field u8 {
+		place: u8 | 8,
+	}
+	U :: union {
+		struct {
+			place: int,
+		},
+	}
+	if n > 0 {
+		place(n - 1)
+	}
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {"core/a/a.odin:3: recursion: core/a: place" + SELF})
+}
+
+@(test)
+test_a_parameter_of_a_procedure_type_does_not_hide_a_call :: proc(t: ^testing.T) {
+	// The parameter walk belongs to the type that each is, not to walk.
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+walk :: proc(n: int, each: proc(walk: int)) {
+	each(n)
+	if n > 0 {
+		walk(n - 1, each)
+	}
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {"core/a/a.odin:3: recursion: core/a: walk" + SELF})
+
+	// The same for a result of a procedure type, and for a type held by a variable.
+	tree = fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+walk :: proc(n: int) {
+	hook: proc() -> (walk: int)
+	_ = hook
+	if n > 0 {
+		walk(n - 1)
+	}
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {"core/a/a.odin:3: recursion: core/a: walk" + SELF})
+}
+
+@(test)
+test_a_field_that_has_the_name_of_a_procedure_is_no_call_of_it :: proc(t: ^testing.T) {
+	// f declares a struct with a field g, and the g of the file calls f. The field is not a use of g.
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+f :: proc() {
+	S :: struct {
+		g: int,
+	}
+	s := S{}
+	_ = s
+}
+
+g :: proc() {
+	f()
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {})
+}
+
+@(test)
+test_the_parameters_and_results_of_a_literal_still_hide_a_procedure :: proc(t: ^testing.T) {
+	// The parameter and the result of the node's own literal, and those of an anonymous literal in
+	// its region, are declared names of the region: neither is a call of the g or the h of the
+	// file, which call f.
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+f :: proc(g: int) -> (h: int) {
+	_ = g
+	return h
+}
+
+g :: proc() {
+	f(0)
+}
+
+h :: proc() {
+	f(0)
+}
+
+k :: proc() {
+	callback := proc(l: int) -> (m: int) {
+		_ = l
+		return m
+	}
+	_ = callback
+}
+
+l :: proc() {
+	k()
+}
+
+m :: proc() {
+	k()
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {})
+}
+
+@(test)
+test_a_deferred_procedure_is_called_by_the_procedure_that_carries_it :: proc(t: ^testing.T) {
+	// finish is the deferred_out of start, so calling start calls finish, and finish calls start.
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+@(deferred_out = finish)
+start :: proc(n: int) -> int {
+	return n
+}
+
+finish :: proc(n: int) {
+	if n > 0 {
+		_ = start(n - 1)
+	}
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {"core/a/a.odin:4: recursion: core/a: finish, start" + EACH_OTHER})
+}
+
+@(test)
+test_every_deferred_attribute_counts_as_a_call :: proc(t: ^testing.T) {
+	keys := [?]string {
+		"deferred_in",
+		"deferred_out",
+		"deferred_in_out",
+		"deferred_none",
+		"deferred_after_all",
+	}
+	for key in keys {
+		text := strings.concatenate(
+			{
+				"package a\n\n@(",
+				key,
+				" = finish)\nstart :: proc() {}\n\nfinish :: proc() {\n\tstart()\n}\n",
+			},
+			context.temp_allocator,
+		)
+		expect_findings(
+			t,
+			fixture(TABLE_A, src("core/a/a.odin", text)),
+			{"core/a/a.odin:4: recursion: core/a: finish, start" + EACH_OTHER},
+		)
+	}
+
+	// Other attributes are no calls: a key that does not start with deferred_, and an attribute
+	// that holds a name for something else.
+	text := "package a\n\n@(private = \"package\", link_name = finish, require_results)\nstart :: proc() {}\n\nfinish :: proc() {\n\tstart()\n}\n"
+	expect_findings(t, fixture(TABLE_A, src("core/a/a.odin", text)), {})
+}
+
+@(test)
+test_a_deferred_procedure_that_does_not_lead_back_is_no_finding :: proc(t: ^testing.T) {
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+@(deferred_out = end_frame)
+begin_frame :: proc() -> int {
+	return 0
+}
+
+end_frame :: proc(frame: int) {
+}
+
+draw :: proc() {
+	_ = begin_frame()
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {})
+}
+
+@(test)
+test_a_deferred_name_that_is_not_a_plain_name_is_ignored :: proc(t: ^testing.T) {
+	// The value is a selector into another package, which cannot lead back. The finish of this
+	// package calls start, and it is not the one that the attribute names. A number names nothing.
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+@(deferred_out = other.finish)
+start :: proc() {}
+
+@(deferred_none = 1)
+second :: proc() {}
+
+finish :: proc() {
+	start()
+	second()
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {})
+}
+
+@(test)
+test_a_name_that_the_procedure_declares_does_not_hide_its_deferred_procedure :: proc(
+	t: ^testing.T,
+) {
+	// Odin resolves the attribute where start is declared, not in start's body, so the finish that
+	// start declares for itself is no finish of the attribute.
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+@(deferred_none = finish)
+start :: proc() {
+	finish := 1
+	_ = finish
+}
+
+finish :: proc() {
+	start()
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {"core/a/a.odin:4: recursion: core/a: finish, start" + EACH_OTHER})
+}
+
+@(test)
+test_a_deferred_procedure_of_a_nested_procedure_is_found_in_the_scope_of_its_parent :: proc(
+	t: ^testing.T,
+) {
+	// inner and inner_end are both declared in outer, and inner_end calls inner.
+	tree := fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+outer :: proc() {
+	@(deferred_none = inner_end)
+	inner :: proc() {}
+
+	inner_end :: proc() {
+		inner()
+	}
+}
+`,
+		),
+	)
+	expect_findings(
+		t,
+		tree,
+		{"core/a/a.odin:5: recursion: core/a: outer.inner, outer.inner_end" + EACH_OTHER},
+	)
+
+	// The attribute is resolved in outer, where outer.end is declared, and not in inner, which
+	// has an end of its own that calls nothing.
+	tree = fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+outer :: proc() {
+	@(deferred_none = end)
+	inner :: proc() {
+		end :: proc() {}
+	}
+
+	end :: proc() {
+		inner()
+	}
+}
+`,
+		),
+	)
+	expect_findings(
+		t,
+		tree,
+		{"core/a/a.odin:5: recursion: core/a: outer.end, outer.inner" + EACH_OTHER},
+	)
+
+	// A nested procedure whose deferred procedure is declared at the scope of the file.
+	tree = fixture(
+		TABLE_A,
+		src(
+			"core/a/a.odin",
+			`package a
+
+outer :: proc() {
+	@(deferred_none = finish)
+	inner :: proc() {}
+	inner()
+}
+
+finish :: proc() {
+	outer()
+}
+`,
+		),
+	)
+	expect_findings(
+		t,
+		tree,
+		{"core/a/a.odin:3: recursion: core/a: finish, outer, outer.inner" + EACH_OTHER},
+	)
+}
+
+@(test)
+test_a_deferred_name_follows_the_scope_of_the_file :: proc(t: ^testing.T) {
+	// The finish of b.odin is file-private, so the attribute of start in a.odin does not name it,
+	// and the finish of a.odin does not call start.
+	a := src(
+		"core/a/a.odin",
+		`package a
+
+@(deferred_none = finish)
+start :: proc() {}
+
+@(private = "file")
+finish :: proc() {}
+`,
+	)
+	b := src("core/a/b.odin", `package a
+
+@(private = "file")
+finish :: proc() {
+	start()
+}
+`)
+	expect_findings(t, fixture(TABLE_A, a, b), {})
+	expect_findings(t, fixture(TABLE_A, b, a), {})
+
+	// A procedure of another file that is not private is the one that the attribute names.
+	c := src("core/a/c.odin", `package a
+
+only_here :: proc() {
+	start()
+}
+`)
+	d := src("core/a/d.odin", `package a
+
+@(deferred_none = only_here)
+start :: proc() {}
+`)
+	expect_findings(
+		t,
+		fixture(TABLE_A, c, d),
+		{"core/a/c.odin:3: recursion: core/a: only_here, start" + EACH_OTHER},
+	)
+}
+
+@(test)
+test_a_foreign_procedure_has_no_body_but_its_deferred_procedure_counts :: proc(t: ^testing.T) {
+	text := TABLE_START + "| `core/a` | R | `system:c` | none |\n"
+	tree := fixture(
+		text,
+		src(
+			"core/a/a.odin",
+			`package a
+
+foreign import lib "system:c"
+
+foreign lib {
+	@(deferred_none = finish)
+	ext :: proc() ---
+}
+
+finish :: proc() {
+	ext()
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {"core/a/a.odin:7: recursion: core/a: ext, finish" + EACH_OTHER})
 }
 
 @(test)

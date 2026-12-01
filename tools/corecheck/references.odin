@@ -6,8 +6,8 @@ import "core:odin/ast"
 import "core:slice"
 import "core:strings"
 
-// The reference rules of docs/core.md#packages. Both look at every selector `<import>.<name>`
-// in every source of core/, tests included, whether it is called or not:
+// The reference rules of docs/core.md#packages. They look at every source of core/, tests
+// included, and at every selector `<import>.<name>` in it, whether it is called or not:
 //
 //   - format-call: the import is the Dear ImGui bindings, and the name is a procedure with a
 //     #c_vararg parameter, which takes a printf format. The names are read from the bindings'
@@ -15,11 +15,10 @@ import "core:strings"
 //   - process-state: the import and the name are in PROCESS_STATE below, procedures that change
 //     what the whole process shares. odin test runs tests in parallel, and the program installs
 //     no signal handler.
+//   - using-import: a `using` of an import, after which the names of the import are no selectors.
 //
-// The rules follow names, not scopes: an identifier that is the local name of an import is the
-// import, so a local that shadows it would be read as the import too. What a file imports under
-// which name is read from its import declarations only, and a procedure that is reached some
-// other way (`using`, a constant that renames it in another package) is not seen.
+// The rules see a procedure of an import only as `<import>.<name>`, and their limits are stated
+// in docs/core.md#packages.
 
 // A procedure of a package of the standard library that changes process-wide state, and what it
 // changes. The import path is the key of the import, as the import rules give it.
@@ -49,6 +48,7 @@ PROCESS_STATE :: [?]Process_State {
 	{"core:sys/posix", "signal", "the signal handlers"},
 	{"core:sys/posix", "sigaction", "the signal handlers"},
 	{"core:sys/posix", "umask", "the file mode mask"},
+	{"core:sys/posix", "setlocale", "the locale"},
 	{"core:sys/linux", "chdir", "the working directory"},
 	{"core:sys/linux", "fchdir", "the working directory"},
 	{"core:sys/linux", "rt_sigaction", "the signal handlers"},
@@ -184,7 +184,7 @@ check_references :: proc(parsed: []Parsed, findings: ^[dynamic]Finding) {
 			continue
 		}
 		visitor := ast.Visitor {
-			visit = visit_selector,
+			visit = visit_reference,
 			data  = &refs,
 		}
 		for decl in source.file.decls {
@@ -224,11 +224,47 @@ local_imports :: proc(source: Parsed, package_names: map[string]string) -> map[s
 	return imports
 }
 
-// Reports a selector whose left side is the local name of an import and whose field is a
-// procedure that a rule refuses.
+// Reports each name of a `using` statement that is the local name of an import, at the line of the
+// name. A `using` of a value that is not an import is for the vet to govern.
 @(private = "file")
-visit_selector :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+report_using_of_imports :: proc(refs: ^References, statement: ^ast.Using_Stmt) {
+	for item in statement.list {
+		if item == nil {
+			continue
+		}
+		name, is_ident := item.derived.(^ast.Ident)
+		if !is_ident {
+			continue
+		}
+		if key, is_import := refs.imports[name.name]; is_import {
+			append(
+				refs.findings,
+				Finding {
+					file = refs.path,
+					line = name.pos.line,
+					rule = "using-import",
+					message = fmt.aprintf(
+						"using %s brings the declarations of %s into scope, where the rules cannot see a reference to them; write %s.<procedure> instead",
+						name.name,
+						key,
+						name.name,
+					),
+				},
+			)
+		}
+	}
+}
+
+// Reports a `using` of an import, and a selector whose left side is the local name of an import and
+// whose field is a procedure that a rule refuses.
+@(private = "file")
+visit_reference :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 	if node == nil {
+		return visitor
+	}
+	refs := (^References)(visitor.data)
+	if using_stmt, is_using := node.derived.(^ast.Using_Stmt); is_using {
+		report_using_of_imports(refs, using_stmt)
 		return visitor
 	}
 	selector, is_selector := node.derived.(^ast.Selector_Expr)
@@ -239,7 +275,6 @@ visit_selector :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 	if !is_ident {
 		return visitor
 	}
-	refs := (^References)(visitor.data)
 	key, is_import := refs.imports[left.name]
 	if !is_import {
 		return visitor

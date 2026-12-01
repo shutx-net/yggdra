@@ -556,6 +556,189 @@ f :: proc() {
 }
 
 @(test)
+test_the_posix_locale_is_process_state :: proc(t: ^testing.T) {
+	// core:sys/posix re-exports setlocale of libc under its own name.
+	tree := fixture(
+		X_TABLE,
+		src("core/x/x.odin", "package x\n"),
+		src(
+			"core/x/x_test.odin",
+			`package x
+
+import "core:sys/posix"
+
+test_it :: proc() {
+	posix.setlocale(.ALL, "")
+}
+`,
+		),
+	)
+	expect_findings(
+		t,
+		tree,
+		{
+			"core/x/x_test.odin:6: process-state: posix.setlocale changes the locale of the whole process; odin test runs tests in parallel, and nothing in core/ changes process-wide state",
+		},
+	)
+}
+
+@(test)
+test_a_using_of_an_import_is_a_finding :: proc(t: ^testing.T) {
+	// With using os, set_env is a name of the procedure and no selector, so the rules would not see
+	// the call. The finding is at the name that is used, and the call that follows is no finding.
+	tree := fixture(
+		X_TABLE,
+		src(
+			"core/x/x.odin",
+			`#+feature using-stmt
+package x
+
+import "core:os"
+
+f :: proc() {
+	using os
+	_ = set_env("A", "B")
+}
+`,
+		),
+	)
+	expect_findings(
+		t,
+		tree,
+		{
+			"core/x/x.odin:7: using-import: using os brings the declarations of core:os into scope, where the rules cannot see a reference to them; write os.<procedure> instead",
+		},
+	)
+
+	// The name is the alias of the import, and the key is the path of the import.
+	aliased := fixture(
+		X_TABLE,
+		src(
+			"core/x/x.odin",
+			`#+feature using-stmt
+package x
+
+import o "core:os"
+
+f :: proc() {
+	using o
+	_ = set_env("A", "B")
+}
+`,
+		),
+	)
+	expect_findings(
+		t,
+		aliased,
+		{
+			"core/x/x.odin:7: using-import: using o brings the declarations of core:os into scope, where the rules cannot see a reference to them; write o.<procedure> instead",
+		},
+	)
+}
+
+@(test)
+test_a_using_of_an_import_is_a_finding_in_every_source_of_core_and_for_every_import :: proc(
+	t: ^testing.T,
+) {
+	// Every import, not only those whose procedures a rule refuses: fmt, and the bindings by the
+	// path that the import rules key them by. A test file is a source of core/ too.
+	tree := ui_tree(
+		BINDINGS,
+		src(
+			"core/ui/ui.odin",
+			`#+feature using-stmt
+package ui
+
+import "../../third_party/odin-imgui"
+
+f :: proc() {
+	using imgui
+	TextUnformatted("a")
+}
+`,
+		),
+		src(
+			"core/ui/ui_test.odin",
+			`#+feature using-stmt
+package ui
+
+import "core:fmt"
+
+test_it :: proc() {
+	using fmt
+	println("a")
+}
+`,
+		),
+	)
+	expect_findings(
+		t,
+		tree,
+		{
+			"core/ui/ui.odin:7: using-import: using imgui brings the declarations of third_party/odin-imgui into scope, where the rules cannot see a reference to them; write imgui.<procedure> instead",
+			"core/ui/ui_test.odin:7: using-import: using fmt brings the declarations of core:fmt into scope, where the rules cannot see a reference to them; write fmt.<procedure> instead",
+		},
+	)
+}
+
+@(test)
+test_a_using_that_is_not_of_an_import_is_no_finding :: proc(t: ^testing.T) {
+	// A struct value, which the vet governs, and a name that no import has.
+	tree := fixture(
+		X_TABLE,
+		src(
+			"core/x/x.odin",
+			`#+feature using-stmt
+package x
+
+import "core:os"
+
+S :: struct {
+	n: int,
+}
+
+f :: proc(s: S) -> int {
+	using s
+	using other
+	_ = os.lookup_env("A")
+	return n
+}
+`,
+		),
+	)
+	expect_findings(t, tree, {})
+}
+
+@(test)
+test_a_local_that_has_the_name_of_an_import_is_read_as_the_import :: proc(t: ^testing.T) {
+	// The documented false positive: the rules follow names, not scopes, and the parameter os has
+	// the name of the import. A file that does not compile is no problem for a check that parses.
+	tree := fixture(
+		X_TABLE,
+		src(
+			"core/x/x.odin",
+			`package x
+
+import "core:os"
+
+S :: struct {
+	set_env: proc(),
+}
+
+f :: proc(os: S) {
+	os.set_env()
+}
+`,
+		),
+	)
+	expect_findings(
+		t,
+		tree,
+		{process_line("core/x/x.odin", 10, "os", "set_env", "the environment")},
+	)
+}
+
+@(test)
 test_every_procedure_of_the_list_is_a_finding_with_what_it_changes :: proc(t: ^testing.T) {
 	Case :: struct {
 		path, name, what: string,
@@ -578,6 +761,7 @@ test_every_procedure_of_the_list_is_a_finding_with_what_it_changes :: proc(t: ^t
 		{"core:sys/posix", "signal", "the signal handlers"},
 		{"core:sys/posix", "sigaction", "the signal handlers"},
 		{"core:sys/posix", "umask", "the file mode mask"},
+		{"core:sys/posix", "setlocale", "the locale"},
 		{"core:sys/linux", "chdir", "the working directory"},
 		{"core:sys/linux", "fchdir", "the working directory"},
 		{"core:sys/linux", "rt_sigaction", "the signal handlers"},
@@ -609,7 +793,6 @@ test_a_procedure_that_only_reads_process_state_is_no_finding :: proc(t: ^testing
 		{"core:sys/posix", "set_env"},
 		{"core:sys/posix", "getenv"},
 		{"core:sys/posix", "getcwd"},
-		{"core:sys/posix", "setlocale"},
 		{"core:sys/linux", "getcwd"},
 		{"core:sys/linux", "setenv"},
 		{"core:sys/linux", "signal"},

@@ -169,6 +169,47 @@ test_a_row_with_the_wrong_number_of_cells_is_dropped :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_an_escaped_pipe_does_not_split_a_cell :: proc(t: ^testing.T) {
+	// Markdown writes a pipe inside a cell as a backslash and a pipe. The cell keeps it as written.
+	text := TABLE_START + "| `core/a` | reads 2d\\|3d | none | none |\n"
+	expect_findings(t, fixture(text, SOURCE_A), {})
+
+	context.allocator = context.temp_allocator
+	findings: [dynamic]Finding
+	rows, readable := parse_packages_table(text, &findings)
+	testing.expect(t, readable, "the table was not found")
+	testing.expect_value(t, len(findings), 0)
+	if testing.expect_value(t, len(rows), 1) {
+		expect_row(t, rows[0], 3, "core/a", {}, {})
+	}
+
+	// Several escaped pipes in one cell, and one in a cell that is not the second.
+	text = TABLE_START + "| `core/a` | a\\|b\\|c | none | none |\n"
+	expect_findings(t, fixture(text, SOURCE_A), {})
+	text = TABLE_START + "| `core/a` | R | none | raylib\\|Dear ImGui |\n"
+	expect_findings(
+		t,
+		fixture(text, SOURCE_A),
+		{
+			"docs/core.md:3: table: the Window libraries of core/a: raylib\\|Dear ImGui is not raylib or Dear ImGui",
+		},
+	)
+}
+
+@(test)
+test_a_trailing_pipe_that_is_escaped_does_not_end_the_row :: proc(t: ^testing.T) {
+	// The last pipe belongs to the last cell, so the row has four cells and no closing pipe.
+	text := TABLE_START + "| `core/a` | R | none | none\\|\n"
+	expect_findings(
+		t,
+		fixture(text, SOURCE_A),
+		{
+			"docs/core.md:3: table: the Window libraries of core/a: none\\| is not raylib or Dear ImGui",
+		},
+	)
+}
+
+@(test)
 test_a_package_cell_must_be_one_backticked_directory_under_core :: proc(t: ^testing.T) {
 	text :=
 		TABLE_START +
@@ -378,6 +419,27 @@ test_a_document_without_a_recursion_table_has_no_rows_and_no_finding :: proc(t: 
 	testing.expect_value(t, len(findings), 0)
 
 	expect_findings(t, fixture(TABLE_START + "| `core/a` | R | none | none |\n", SOURCE_A), {})
+}
+
+@(test)
+test_an_escaped_pipe_does_not_split_a_recursion_cell :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	text :=
+		TABLE_START +
+		"| `core/a` | R | none | none |\n" +
+		"\n" +
+		RECURSION_HEADER +
+		"\n| --- | --- | --- |\n" +
+		"| `core/b` | `f` | the depth \\| the width |\n" +
+		"| `core/c` | `g` | \\| |\n"
+	findings: [dynamic]Finding
+	rows := parse_recursion_table(text, &findings)
+	testing.expect_value(t, len(findings), 0)
+	if !testing.expect_value(t, len(rows), 2) {
+		return
+	}
+	expect_recursion_row(t, rows[0], 7, "core/b", {"f"}, "the depth \\| the width")
+	expect_recursion_row(t, rows[1], 8, "core/c", {"g"}, "\\|")
 }
 
 @(test)
