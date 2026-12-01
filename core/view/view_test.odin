@@ -2959,6 +2959,48 @@ test_reveal_expands_what_holds_a_node_or_a_group_and_nothing_else :: proc(t: ^te
 	testing.expect(t, !reveal_group(&s, group_of_path(t, &g, ".")), "a root group needs nothing")
 }
 
+@(test)
+test_a_selection_from_a_list_is_revealed_before_it_is_framed :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "valid/all-features.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_kind(&s, .Calls)
+	set_edge_mode(&s, .All)
+
+	// Run is hidden in its collapsed package. Selected from a list, it has its own box at once, so
+	// the frame is of Run and the boxes that it calls (Start stands in its collapsed type Server,
+	// Get in Store), not of app and app's neighbours, which select_node alone gives.
+	run := node_of(t, &g, "app#Run")
+	testing.expect(t, !box_visible(&s, box_of_id(t, &g, "app#Run")), "Run is hidden at the start")
+	select_revealed(&s, {.Node, run})
+	testing.expect_value(t, s.selection, Selection{.Node, run})
+	testing.expect(t, s.expanded[box_of_id(t, &g, "app")], "the package of Run is expanded")
+	testing.expect(t, box_visible(&s, box_of_id(t, &g, "app#Run")), "Run is visible")
+	expect_frame(t, &s, {1, 2, 4, 6}, {}, "Run, revealed")
+
+	// A group in a collapsed root group: the root opens, and the group, which is expanded, is
+	// framed alone.
+	root := box_of_path(t, &g, ".")
+	testing.expect(t, set_expanded(&s, root, false), "the root group collapses")
+	dir := group_of_path(t, &g, "sub/dir")
+	select_revealed(&s, {.Group, dir})
+	testing.expect_value(t, s.selection, Selection{.Group, dir})
+	testing.expect(t, s.expanded[root], "the root group is expanded")
+	testing.expect(t, box_visible(&s, box_of_path(t, &g, "sub/dir")), "the group is visible")
+	expect_frame(t, &s, {}, {dir}, "a group, revealed")
+
+	// Nothing to select clears the selection and expands nothing.
+	version := s.structure_version
+	select_revealed(&s, {.None, -1})
+	testing.expect_value(t, s.selection, Selection{.None, -1})
+	testing.expect_value(t, s.structure_version, version)
+}
+
 // ---------------------------------------------------------------------------
 // The walks over the aggregates, checked on every fixture, every kind, every edge mode, three
 // expansions, and every selection against a second way to find the neighbours: a relaxation over

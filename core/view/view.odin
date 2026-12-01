@@ -222,6 +222,23 @@ reveal_group :: proc(s: ^State, group: i32) -> bool {
 	return reveal_box(s, graph.box_of_group(s.g, group))
 }
 
+// Selects what a row of a list names (in the search, the tree, or the details), after expanding
+// every box above it, so that it has a box of its own at once: the roles, the lines, and what the
+// camera frames in the same frame are its own, not those of the box that stood for it. A node or a
+// group that the graph does not have clears the selection, as select_node and select_group do.
+select_revealed :: proc(s: ^State, selection: Selection) {
+	switch selection.kind {
+	case .None:
+		clear_selection(s)
+	case .Node:
+		reveal(s, selection.index)
+		select_node(s, selection.index)
+	case .Group:
+		reveal_group(s, selection.index)
+		select_group(s, selection.index)
+	}
+}
+
 @(private)
 reveal_box :: proc(s: ^State, box: i32) -> bool {
 	changed := false

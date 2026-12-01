@@ -153,16 +153,13 @@ node_selected :: proc(s: ^view.State, node: i32) -> bool {
 	return s.selection == view.Selection{.Node, node}
 }
 
-// What a click on a row selects, and what it asks the program to do: frame the camera on it.
+// What a click on a row selects, and what it asks the program to do: frame the camera on it. What
+// it selects is revealed first, so that the frame of this frame is the one of its own box.
 @(private)
 select_target :: proc(u: ^Ui, s: ^view.State, target: view.Selection) {
-	switch target.kind {
-	case .None:
+	if target.kind == .None {
 		return
-	case .Node:
-		view.select_node(s, target.index)
-	case .Group:
-		view.select_group(s, target.index)
 	}
+	view.select_revealed(s, target)
 	u.frame_request = true
 }

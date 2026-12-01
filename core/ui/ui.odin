@@ -362,7 +362,7 @@ draw_legend :: proc() {
 		colored_text(light(.Interface), "interface")
 		colored_text(light(.Function), "function")
 		colored_text(light(.Method), "method")
-		colored_text(light(.External_Declaration), "external type, function, or method")
+		colored_text(light(.External_Declaration), "external type, interface, function, or method")
 		colored_text(renderer.COLOR_SELECTION, "selected")
 		colored_wrapped(renderer.COLOR_OUT, "what it imports or calls, and those lines")
 		colored_wrapped(renderer.COLOR_IN, "what imports or calls it, and those lines")
