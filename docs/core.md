@@ -1,0 +1,330 @@
+# Core and Viewer
+
+This document defines the rules that an implementation of `core/` follows: what each package is responsible for, how the reader checks a record stream, what the graph and the layout compute, how an analyzer is run, what the command line does, what the viewer shows, and how the scripted runs check it. The record stream itself is defined in [contract.md](contract.md). The commands that build, test, and run the code are in [development.md](development.md#core-and-viewer), and the design with its reasons is in [initial-plan.md](initial-plan.md).
+
+Any change to this document changes the code and its tests in the same change.
+
+## Packages
+
+| Package | Responsibility | Imports |
+| --- | --- | --- |
+| `core/snapshot` | Reads and validates the record stream, and writes it unchanged | `core:` only |
+| `core/graph` | Indexes, directory groups, import layers, neighbourhoods, and search over a snapshot | `snapshot` |
+| `core/layout` | Deterministic placement of the groups and the packages as boxes | `graph` |
+| `core/plugin` | Runs an analyzer as a child process and enforces its limits | `core:` and `base:` only |
+| `core/view` | What the viewer knows without a window: the selection and its roles, the drawn edges, the hops, the project tree, the details, the snapshot rows, the search, and click detection | `graph`, `snapshot` |
+| `core/renderer` | Camera, picking, labels, and drawing, with raylib | `vendor:raylib`, `graph`, `layout`, `view` |
+| `core/ui` | The Dear ImGui backend for raylib and the panels | `vendor:raylib`, the Dear ImGui bindings, `graph`, `renderer`, `snapshot`, `view` |
+| `core/yggdra` | The main package: the command line, the analyzer run, the window and its frame loop, and the scripted runs | every package above |
+
+- `snapshot`, `graph`, `layout`, `plugin`, and `view` are headless. They import neither raylib nor Dear ImGui, and their tests need no display. `renderer` imports raylib and never Dear ImGui. `ui` and the main package import both.
+- A package imports only the packages listed for it. Nothing imports `core/yggdra`.
+- The core knows no language, no analyzer flag or exit status, and no ID scheme. It compares IDs bytewise and never reads one. The one name in the core that belongs to an analyzer is the default file name `go-analyzer` (`DEFAULT_ANALYZER_NAME` in `core/yggdra/cli.odin`).
+- A snapshot is untrusted input. Code that follows containment, directories, or imports uses a work list, not recursion, so that no input can overflow the stack.
+- Nothing imports `vendor:raylib/rlgl`, which does not link under nixpkgs' Odin. `core/renderer/rlgl.odin` declares the `rlgl` procedures that are used ([development.md](development.md#raylib-under-nix)).
+- Tests live next to the code. A test of a headless package reads the fixtures in `fixtures/snapshots` through `#directory`, so it runs from any working directory, and none changes process-wide state, because `odin test` runs tests in parallel.
+
+## The Reader
+
+`core/snapshot` turns bytes into a `Snapshot` or into the first violation. Its entry points are `read(data, limits)`, `load_file(path, limits)`, `write_file(path, data)`, and `destroy`.
+
+### Checks
+
+The reader stops at the first violation and reports its 1-based line and the name of the rule ([contract.md](contract.md#validation)). For one line it checks, in this order:
+
+1. The stream size (the bytes through the end of the line, its line feed included), the record count, and the line length, against the [limits](contract.md#limits).
+2. That the line ends in a line feed (`truncated`), that it is not empty, that it is UTF-8, and that arrays and objects nest no deeper than the limit, counted outside strings. All of this comes before the line is parsed, so a hostile line never reaches the parser.
+3. The JSON syntax (`invalid-json`), then repeated keys (`duplicate-key`).
+4. The record rules: the record type, the order of the records, the keys, the types, and the values.
+
+Some checks need more than one line: every `parent` is checked after the last node, the counts in `complete` against the records, and a stream that ends without `complete` is `truncated` where it ends.
+
+The reader has a JSON parser of its own, because `core:encoding/json` accepts what RFC 8259 forbids (trailing commas, leading zeros, raw control characters), turns a lone surrogate escape into U+FFFD, wraps an integer beyond 64 bits, and reports a repeated key only as an opaque error.
+
+### Choices
+
+Where [contract.md](contract.md) leaves the rule open, the reader decides as follows. Each choice is pinned by a test.
+
+| Input | Result |
+| --- | --- |
+| A record whose `type` is missing, is not a string, or is not one of the five names | `unknown-record-type`, and `missing-header` on line 1 |
+| A line that is valid JSON but not an object | `invalid-json` |
+| An empty stream | `truncated` on line 1 |
+| A carriage return before the line feed | JSON whitespace |
+| A raw control character, NUL included, inside a JSON string | `invalid-json` |
+| `\u0000` or a lone surrogate escape in a string | `invalid-string` |
+| A string that is invalid after unescaping, whatever its key is | `invalid-string`, before its value is checked |
+| `-0`, `1.0`, or `1e0` where an integer is expected | `invalid-integer` |
+| A number where a string, boolean, array, or object is expected | `wrong-type` |
+| An empty `file` or `dir` | `invalid-path` |
+| An empty `parent`, `source`, or `target` | `unknown-reference` |
+| An empty `kind`, `certainty`, or `severity` | `invalid-value` |
+| An unresolved `imports` edge | `invalid-value`, checked before the presence of `target` |
+| An empty key or string value in `header.context` | Accepted |
+
+- For one node, a problem with the parent is `unknown-reference`, then `reference-kind`, then `external-mismatch`. A `duplicate-node` comes before any problem with the parent.
+- An error is reported on the line of the record that holds the reference, also when the reader finds it after the last node.
+- Any other order of two rules on one line is not specified.
+
+### Result
+
+- The error is `Error{line, rule, message}`. The message is a short constant that names the record and the key (`node: loc.line`) or the limit (`stream size`, `record count`, `line length`, `nesting depth`). The program prints it as `<line>: <rule>: <message>`.
+- A snapshot owns one arena, so `destroy` frees everything. Nothing in it points into the bytes that were read.
+- The output does not depend on the order of the records within a section. Nodes are sorted by ID, bytewise. `Node.parent` and `Edge.source` are indices into the nodes, and `Edge.target` is `-1` for an unresolved edge. Edges are sorted by (`source`, `kind`, `target`) with an absent target first and `calls` before `imports`, sites by (`file`, `line`, `col`), diagnostics as the contract says, and the keys of `header.context` bytewise.
+- The reader assumes that the record count and the stream size keep the number of nodes under 2³¹, which the default limits do.
+- `load_file` reads at most `stream_size + 1` bytes. A file over the limit is rejected on the line where it crosses the limit, and a source that never ends is not read to its end.
+- `write_file` writes the bytes unchanged to a temporary file `.yggdra-<random>.tmp` in the target's directory and renames it over the target, so a failure leaves no partial file and no temporary file. It does not validate: the caller reads the stream first.
+
+## The Graph
+
+`graph.build(snapshot)` takes over a validated snapshot and builds the indexes once. `destroy` frees the snapshot and every index, which live in one arena.
+
+| Index | Holds |
+| --- | --- |
+| `children` | The children of every node, by ID |
+| `out_edges`, `in_edges` | Edge indices per node. An unresolved edge is only in `out_edges` |
+| `imports_out`, `imports_in` | The packages that a package imports and that import it, by ID. Only `imports` edges count |
+| `package_of` | The package of every node. A package is its own |
+| `groups`, `roots`, `group_of` | The directory groups, their top level, and the group of every package |
+| `counts`, `incomplete` | The counts of nodes and edges by kind, of module and external packages, and of error and warning diagnostics, and whether an error diagnostic exists |
+
+- **Directory groups.** A group exists for a directory when a package lies in it or below it. The groups are in pre-order, with the child groups sorted segment by segment (`a/z` before `a-x` before `a.y`), and the external group is last. `roots` is the module's root group, then the external group, each only if it exists. A group without a package and with exactly one child group merges into that child, so a root group may be `a/b`. A group's `label` is its path below its parent group, `.` for the module root, and `external` for the external group. All external packages form that one group, because the contract does not classify them ([initial-plan.md §12](initial-plan.md#12-open-questions-and-risks), question 9).
+- **Import layers.** `import_layers` gives each package a layer: 0 for a package that imports nothing and for every external package, otherwise one more than the highest layer among the packages it imports. An import to a package that is on the walk's stack would close a cycle, so it is ignored and counted. The walk uses no recursion.
+- **Neighbourhoods.** `neighborhood(start, direction, hops, kinds)` returns the nodes within `hops` edges of `start`, following the edge kinds given, with their shortest distance, sorted by (distance, node index). The start is not in it, and an unresolved edge leads nowhere.
+- **Search.** `search(text, limit, kinds)` returns at most `limit` nodes: first those whose name equals the text, then those whose name contains it, then those whose ID contains it, each part in ID order. The comparison folds the case of ASCII letters only and compares every other byte exactly.
+- `find_node` is a binary search by ID.
+
+## The Layout
+
+`layout.compute(graph, meaning)` places every group and every package as an axis-aligned box. It is a deterministic function of the graph's content: no randomness, no map order, no input order. Positions are never stored in a snapshot.
+
+- **Plane.** The model's x and y span the square [0, 1000] × [0, 1000], and z is up. The renderer maps the model's x and y to raylib's X and Z, and its z to raylib's Y.
+- **Treemap.** The root groups tile the square with no padding. A group places its child groups and its packages in the rectangle inside its box, by a squarified treemap over items sorted by weight (descending), then groups before packages, then path or ID. A package weighs 1 plus its declarations and methods, and a group weighs the sum of its members. A package is a leaf, so a later expansion can place its declarations inside it without moving any box.
+- **Padding.** A group at depth `d` leaves a padding of 5 × 0.75ᵈ and a header band of 12 × 0.75ᵈ along its minimum-y side for its label. The padding is at most 8 % of the box's smaller side and the header at most 15 % of its height. Each cell is inset by 0.25 on every side, at most 10 % of its smaller side.
+- **Heights.** One unit of height is `LEVEL` = 20 model units. The two meanings share the plane exactly and differ only in z:
+
+  | Meaning | View | Height of a box |
+  | --- | --- | --- |
+  | `Flat` | 2D | At containment depth `d` (a root group 0, a package one deeper than its group): z from 0.2 d to 0.2 d + 0.2 |
+  | `Import_Layer` | 3D | A group lies on the ground (z from 0 to 0.2). A package stands at z from 40 × layer to 40 × layer + 10 |
+
+- `extent` is the root square in x and y and the lowest and highest z of any box. `hash` is an FNV-1a hash of the packages' IDs and boxes, then the groups' paths and boxes. It does not depend on the order of the records, and the tests use it to check that a layout did not change.
+- The constants are exported from `core/layout/layout.odin`. Changing one changes every layout and the hashes in the tests.
+- A layout points to nothing in the graph, but its indices are the graph's. Use it only with the graph it was computed for.
+
+## Running an Analyzer
+
+`core/plugin` runs an analyzer as specified in [contract.md](contract.md#process). `plugin.run(argv, options)` starts one process, waits for it, and returns a `Result`.
+
+- **Start.** `argv[0]` must be an absolute path: `PATH` is not searched, a relative path is `Start_Failed` with `Invalid_Path`, and an empty `argv` is `Invalid_Command`. The arguments reach the process unchanged, its standard input is `/dev/null`, and its environment and working directory are the caller's.
+- **Reading.** One loop polls both pipes, so a full pipe never blocks the analyzer. At most 50 ms pass between looks at the clock and at the process.
+- **Standard output.** It is kept up to `stdout_limit` bytes, which the caller sets to the reader's stream size limit. Exactly the limit is accepted, and one byte more ends the run.
+- **Standard error.** The last `stderr_keep` bytes (64 KiB) are kept, and `stderr_dropped` counts the bytes before them.
+- **Stop sequence.** When the timeout passes, or standard output passes its limit, or a pipe cannot be read, the process gets SIGTERM. After the grace period it gets SIGKILL. `Result.stopped` says whether SIGTERM was enough.
+- **Drain.** After the process exits, the pipes get a drain period to end. A pipe that is still open then is held by a process that the analyzer started.
+- **End.** A run ends with the process reaped, within the timeout, the grace period, and the drain period, plus the time a killed process needs to die.
+- **Verdict.** `Result.success` means that the process exited with status 0. `exit_code` is the exit status, or the number of the signal that killed the process. The core interprets no exit status other than 0.
+
+| Option | Default |
+| --- | --- |
+| `timeout` | 600 s |
+| `grace` | 10 s, longer than the 5 s that `go/packages` waits before it kills `go list` |
+| `drain` | 1 s |
+| `stdout_limit` | 1 GiB |
+| `stderr_keep` | 64 KiB |
+
+| Outcome | Meaning |
+| --- | --- |
+| `Exited` | The process exited. `success` and `exit_code` say how |
+| `Start_Failed` | Nothing ran. `start_error` says why |
+| `Timed_Out` | The timeout passed and the process was stopped |
+| `Output_Too_Large` | Standard output passed the limit and the process was stopped |
+| `Output_Left_Open` | The process exited, but a pipe stayed open past the drain period |
+| `Read_Failed` | A pipe could not be read, or its data could not be stored |
+
+- When several things go wrong, the first of `Timed_Out` and `Output_Too_Large` decides, then `Output_Left_Open`, then `Read_Failed`.
+- A run is accepted only when the outcome is `Exited` and `success` is true. The output of every other run is discarded, and no snapshot results.
+- `run` blocks the calling thread and has no cancel hook. The core stops an analyzer only when its timeout passes or its standard output passes the limit. The program installs no signal handler, so a Ctrl-C in a terminal reaches `yggdra` and the analyzer through the terminal's process group, and not through `yggdra`.
+- The Go analyzer stops its own `go` commands on SIGTERM and SIGINT ([go-analyzer.md](go-analyzer.md#exit-status)). SIGKILL cannot be handled, so processes that an analyzer started can outlive it then.
+- The analysis runs on the main thread before the window opens, and a failed analysis opens none.
+
+## The Command Line
+
+```text
+yggdra open <dir> [flags] [-- <analyzer flags>...]
+yggdra scan <dir> --output <file> [flags] [-- <analyzer flags>...]
+yggdra view <file> [flags]
+yggdra help
+```
+
+`yggdra help` (also `-h`, `--help`, and `-help`) prints the usage on stdout and exits 0. The usage text is the reference for the flags and their wording. A bad command line prints one line and the usage on stderr, and exits 2.
+
+| Command | Does |
+| --- | --- |
+| `open` | Runs the analyzer on `<dir>`, validates its output, and shows the graph. With `--output`, it also saves the stream |
+| `scan` | Runs the analyzer, validates its output, and saves the stream. It opens no window |
+| `view` | Reads and validates a saved snapshot and shows the graph |
+
+- The flags are written `--flag value`, `--flag=value`, or `-flag value`. The directory or the file is the one argument without a flag name. The usage lists it as `--path`, because `core:flags` names a positional by its field.
+- The command line is split at the first `--` before anything is read. What follows goes to the analyzer unchanged, even a word that looks like one of `yggdra`'s flags, a `-h`, or a second `--`. An empty tail is allowed for `open` and `scan`. `view` refuses a `--`, because it runs no analyzer. The core therefore knows none of the analyzer's flags.
+- The analyzer's argv is the analyzer, the words after `--`, and `<dir>` last, made absolute and cleaned, so that it can never be read as a flag.
+
+| Flag | Commands | Meaning |
+| --- | --- | --- |
+| `--analyzer <path>` | `open`, `scan` | The analyzer to run. A bare name is a file in the working directory |
+| `--timeout <seconds>` | `open`, `scan` | Whole seconds, 1 to 86400. The default is 600 |
+| `--output <file>` | `scan` (required), `open` | The file for the snapshot, made absolute against the working directory |
+| `--frames <n>` | `view`, `open` | Draw `n` ≥ 1 frames, then exit 0. No input reaches the program |
+| `--screenshot <file>` | `view`, `open` | Only with `--frames`: write the last frame to this PNG file |
+| `--script <name>` | `view`, `open` | Run a [script](#scripted-runs), then exit 0. It needs `--out-dir` and cannot be combined with `--frames` |
+| `--out-dir <dir>` | `view`, `open` | Only with `--script`: the directory for its screenshots, created if missing |
+| `--width <px>`, `--height <px>` | `view`, `open` | The window's size, 64 to 16384. The defaults are 1280 and 800 |
+| `--max-seconds <s>` | `view`, `open` | Stop a run that takes longer, with status 4. The default is 60 for `--frames` and `--script`, and no limit otherwise |
+| `--view 2d\|3d` | `view`, `open` | The view at the start. The default is `2d` |
+| `--select <ID>` | `view`, `open` | Select the node with this ID and frame the camera on it |
+
+- A flag that the command does not take is refused by name. A path for `--screenshot` or `--out-dir` must not contain a single quote.
+- `<dir>` that does not exist or is not a directory is a bad command line (`<dir>: no such directory`, `<dir>: not a directory`), named as the user typed it.
+
+### The Analyzer's Location
+
+- `--analyzer <path>`, made absolute against the working directory, or else `go-analyzer` in the directory of the `yggdra` executable (the real path, with symbolic links resolved). `PATH` and configuration directories are never searched.
+- A missing, non-regular, or non-executable analyzer exits 1 before anything runs: `yggdra: the analyzer <path> does not exist|is not a file|is not executable; build it into bin/ next to yggdra, or pass --analyzer <path>`.
+- The analyzer runs with the environment of `yggdra`.
+
+### What the Commands Print
+
+Everything goes to stderr, one `yggdra: ...` line each.
+
+1. `yggdra: analyzing <dir>`, as the user typed it, once an analyzer was found.
+2. What the analyzer wrote on stderr, the last bytes of it. Control characters other than the line feed and the tab, the C1 controls, and bytes that are not UTF-8 are shown as `?`, because the text can come from the analyzed code and a terminal obeys escape sequences. When earlier bytes were dropped, a first line says how many.
+3. Either one failure line and status 1, or `yggdra: <n> nodes, <m> edges, <e> errors, <w> warnings`, with `1` in the singular, and `; the analysis is incomplete` when `e` > 0.
+
+| Failure line (status 1) | Cause |
+| --- | --- |
+| `cannot start the analyzer <path>: <reason>` | The process did not start |
+| `the analyzer did not finish within <n> second(s) and was stopped` | The timeout passed. `had to be killed` when SIGKILL was needed |
+| `the analyzer's output exceeded the limit of <n> bytes and it was stopped` | Standard output passed the stream size limit |
+| `the analyzer's output stayed open after it exited: a process that it started still holds it` | `Output_Left_Open` |
+| `the analyzer's output could not be read` | `Read_Failed` |
+| `the analyzer exited with status <n>` | A status other than 0, or the number of the signal |
+| `the analyzer's output is invalid: line <L>: <rule>: <message>` | The reader rejected the stream |
+| `cannot write <file>: <reason>` | `--output` could not be written |
+
+The way the run ended is reported before the validity of its output, and the output of a failed run is not read.
+
+### Saving
+
+- `scan` and `open --output` write the analyzer's bytes unchanged through `write_file`, after the reader accepted them. An existing file is replaced, and every failure leaves the file as it was. They print `yggdra: wrote <absolute file>`.
+- `scan` exits 0 also when the snapshot has error diagnostics. Such a snapshot is valid, and the summary line says that the analysis is incomplete.
+- `open` keeps no snapshot unless `--output` is given. When `--output` cannot be written, `open` exits 1 and opens no window.
+- `open` checks `--select` against the snapshot before it writes `--output`, so a `--select` that no node has exits 2 and leaves no file.
+
+### Exit Statuses
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | The snapshot (`yggdra: <path>:<line>: <rule>: <message>`, or `cannot read <path>: <reason>`), the window, a screenshot, an output file or directory, or the analysis failed, or the window was closed before a `--frames` or `--script` run ended |
+| 2 | A bad command line, including an unknown `--select` ID, an unknown script, and a script that the snapshot cannot run |
+| 3 | A check of a script failed (`script: <step> failed: <reason>`) |
+| 4 | The watchdog stopped a run that took longer than `--max-seconds` |
+
+## The Viewer
+
+The window has three parts: the left panel (280 px wide), the right panel (320 px), and the status bar (24 px high). The graph view is the rectangle between them. The camera renders to the whole window, and the panels cover its edges. In a window narrower than both panels plus one pixel, the panels shrink in proportion.
+
+### Views
+
+- **2D** shows the `Flat` layout from above through an orthographic camera. **3D** shows the `Import_Layer` layout through a perspective camera that orbits its target, starting at a yaw of 45° and a pitch of 35°, which are fixed so that screenshots compare between runs. Both views draw the same boxes through the same code. The window starts in the view that `--view` names.
+- A box is a directory group or a package. Declarations have no box: they are reached through the tree and the details, and a selected declaration highlights its package.
+- Edges are the `imports` edges, drawn as lines between the tops of the boxes of two packages. `calls` edges are not drawn.
+- The camera fits the whole layout when the window opens, and again when the view switches. A camera that the user has not moved since its fit follows a resized window. A click in the view selects but does not move the camera. A selection made in a list (search, tree, details) frames the selection: a package with the packages that its roles highlight, a declaration's package, a directory with the packages below it.
+
+### Input
+
+| Input | 2D | 3D |
+| --- | --- | --- |
+| Left drag | Pan | Orbit, with the pitch kept between 3° and 89° |
+| Right or middle drag | Pan | Pan in the ground plane |
+| Wheel | Zoom, a factor of 1.1 per step | The same |
+| F2, or the 2D and 3D buttons | Switch the view | The same |
+| Hover | The box under the pointer gets a white outline, and the status bar names it | The same |
+| Click | Select the box under the pointer, or clear the selection when there is none | The same |
+
+- A click is a press and a release at most 4 pixels apart. A drag is no click. Where boxes overlap, the nearest one under the pointer is picked, and the deeper one when two are at the same distance.
+- While Dear ImGui wants the pointer (over a panel, or a drag that began there) or the keyboard (a text input is active), the camera ignores them. The wheel over a panel scrolls it and does not zoom the view.
+- Escape does not close the window. Closing it with its button ends the run with status 0.
+
+### Selection
+
+A click selects a package or a directory. The selection gives every box a role:
+
+| Role | Color | Which boxes |
+| --- | --- | --- |
+| Selected | Magenta, with a white outline | The selected package. For a directory, the directory, the directories below it, and their packages |
+| Imports | Orange | The packages that the selection imports, up to the number of hops |
+| Importers | Cyan | The packages that import the selection, up to the number of hops. A package that is both gets this role |
+| Home | Its own color | The package of a selected declaration |
+| None | Dimmed toward the background while anything is selected | The rest |
+
+- **Hops** is 1 to 5 and defaults to 1. It is how many `imports` edges the roles reach from the selection's package.
+- The own colors are slate for a directory, green for a module package, and khaki for an external package. A package that imports itself stays Selected.
+- External packages count as neighbours only when the edge mode is not `module`.
+
+| Edge mode | Edges drawn |
+| --- | --- |
+| `module` (the default) | `imports` edges between module packages |
+| `all` | Every `imports` edge, with the external packages |
+| `selection` | Only the edges that touch the selection's package (the home package for a declaration). None without a selection |
+
+The edges of the roles are highlighted: orange on the side of what the selection imports, cyan on the side of its importers. The other drawn edges are dimmed while anything is selected.
+
+### Labels
+
+- A box's name is drawn when it fits on the screen: a package's name inside its face, a directory's name along its header band. Packages are named before directories, and the larger box first. A name that would overlap one placed before it is left out, and at most 400 are drawn.
+- The names of the selection and of the highlighted boxes are always drawn. A name that does not fit goes above the box.
+- Labels are a 2D overlay, so the name of a box hidden behind another is drawn over the box in front.
+
+### Panels
+
+**Left panel** (`View`), from the top:
+
+- **Search.** A text input over the name and the ID of every node. It shows at most 50 results in a list of 7 rows that scrolls, ordered as `search` orders them. A click selects the result and frames it.
+- **View.** The buttons `2D` and `3D import layers`, the edge modes, and the hops.
+- **Legend and controls.** Closed until opened.
+- **Project tree.** The root groups, closed, then below a group its child groups and its packages, below a package its declarations, and below a type or an interface its methods. A click on a row selects it and frames it. A click on its arrow opens or closes it. A selection made elsewhere opens the tree to its row and scrolls to it.
+
+**Right panel** (`Details`), in two tabs:
+
+- **Selection.** The facts of the selection (kind, name, ID, directory or `file:line:col`, and a link to what contains it), then its edges in sections: `Imports` and `Imported by` for a package, and `Calls` and `Called by` where they exist. Each entry shows the other end's name, with its ID in a tooltip, and its certainty, in orange when unresolved. Its arrow opens the entry to its sites, one `file:line:col` each, and a click on the entry selects its other end. Below the edges are the members: the declarations of a package, the methods of a type or an interface, and the directories and packages of a directory. A click on a member selects it.
+- **Snapshot.** The analyzer, `complete` or `incomplete (<n> errors)`, the counts, the `header.context` entries, and the diagnostics with severity, location, and the start of the message. The whole message is in a tooltip.
+
+**Status bar**, from the left: `complete`, or `incomplete (<n> errors)` in orange; the counts of nodes, packages (with the external ones), imports, calls, and warnings; the view; the selection; and the box under the pointer.
+
+### Limits
+
+- The built-in font has no glyphs for non-Latin text, so a name in another script shows as `?`. The text is the snapshot's.
+- A diagnostic row is cut at the panel's edge. The panels are fixed at 280 and 320 pixels.
+- The name of the box under the pointer in the status bar is one frame behind.
+- All external packages are one group, and the default edge mode hides their edges.
+- The status bar's counts line writes `1 warnings` and `1 errors` for one. The summary line of `open` and `scan`, and the Snapshot tab, use the singular.
+- A window shows the graph only after the analysis ended. Nothing is drawn while an analyzer runs.
+
+## Scripted Runs
+
+A script drives the program without a user. It feeds synthetic input frames to the code that real input reaches, checks what the program did after each step, and names the frames to write as PNG files. `--frames` and `--script` runs ignore the real keyboard and mouse, use a fixed frame time of 1/60 s, and do not ask for vsync. The interactive path (real mouse and keyboard, vsync, closing the window) is therefore not run by any script. The owner checks it by hand.
+
+| Script | Steps | Screenshots | Checks |
+| --- | --- | --- | --- |
+| `smoke` | 10 | `00` to `08` | The overview is drawn and framed in 2D and 3D. Orbit, pan, zoom, F2, the 3D button, and `all` mode change what they should. The wheel over a panel does not move the camera. A resized window keeps the layout framed |
+| `pick` | 9 | `10` to `15` | Hover names a box. A click selects it and gives its neighbours their roles. A click on nothing clears it. A drag is no click. In 2D and in 3D |
+| `panel` | 30 or 31 | `20` to `34`, `40`, `41`, `50` | The tree, the details and their sites, the search with its keys, the hops, the Snapshot tab, the wheel over each panel and over the view, and a resize |
+| `tour` | 9 | `60` to `66` | The 2D and 3D overviews, the package that most module packages import, selected in both views and found through the search, its first list of edges opened to its sites, and the Snapshot tab |
+
+- `pick` and `tour` need an imports edge between two module packages, and `panel` needs a first directory that holds a package. A snapshot that cannot run a script is refused with status 2 and a line that says why. A module of one package, such as `plugins/go-analyzer`, runs `smoke` but not `pick` or `tour`.
+- `panel` clicks the first member of the first package, and the script has no way to scroll the details to it. On a package whose edge lists are long, that row is below the panel's edge and the script fails with status 3 (`click-member failed: the panel drew no row <n> of the details`). The package of `plugins/go-analyzer`, with 32 imports, is such a package: its first eight steps pass.
+- Each screenshot is written after the frame is completely drawn: the render batch is flushed, raylib's `TakeScreenshot` writes the file with an absolute path, and `EndDrawing` follows. Under Wayland the back buffer is undefined after the swap. The program exits 1 when the file is missing or empty afterwards, and it removes an older file of the same name first.
+- Every run that opened a window ends with `yggdra: frames=<n> mean_frame_ms=<x>` on stderr. raylib writes its own `INFO` and `WARNING` lines to stdout, so save both streams of a run.
+- Wrap every windowed run in `timeout`. A compositor may stop frame callbacks for a window it does not show, and the program's watchdog cannot fire while a buffer swap blocks.
+- A script is a list of steps in `core/yggdra/script.odin` and `script_panel.odin`. A new script gets a case in `script_make` and a name in `SCRIPT_NAMES`. Targets of a step resolve from the last drawn frame, so a step that changes the view is followed by a step that uses it.
