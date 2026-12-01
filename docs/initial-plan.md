@@ -113,7 +113,7 @@ Auditing a change means comparing the snapshots of two commits. Comparison itsel
 | Graph contract | Language-independent nodes, edges, and evidence | Versioned JSON Lines records (§6) |
 | `plugin` | Start the analyzer, enforce limits, collect its output | Odin (`core:os` process API) |
 | `snapshot` | Read, validate, and write the record stream | Odin |
-| `graph` | Indexes, queries, search, directory groups, and import layers; aggregation for collapsed groups follows in Phase 3 | Odin |
+| `graph` | Indexes, queries, search, directory groups, and import layers; call classes, and the edges aggregated between the visible boxes of an expansion (Phase 3) | Odin |
 | `layout` | Deterministic placement from graph and view state | Odin |
 | `view` | The viewer's state without a window: the selection and its roles, the drawn edges, and the rows of the tree, the details, and the search | Odin |
 | `renderer` | Drawing, camera navigation, hit testing | Odin |

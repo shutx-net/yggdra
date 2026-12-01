@@ -1,6 +1,9 @@
 // Package graph indexes a validated snapshot and answers questions about it:
 // containment, edges, import adjacency, directory groups, import layers,
-// neighbourhoods, and search.
+// neighbourhoods, and search. It also derives what expanding and collapsing
+// need (aggregate.odin): the class of a calls edge, a numbering of the boxes of
+// a view, what is visible under an expansion, and the edges between the visible
+// boxes, aggregated from the edges of what they hide.
 //
 // The package is deterministic. It knows nothing about analyzers, and it never
 // reads an ID, a name, or the header's context: no result depends on the
