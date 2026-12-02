@@ -34,12 +34,50 @@ App :: struct {
 	fit_preset:    renderer.Camera_Preset,
 	fit_window:    [2]f32,
 	fitted:        bool,
+	// How long the sections of the last frame took (set by app_frame).
+	frame_times:   Frame_Times,
 }
 
 Capture_Result :: enum {
 	None, // No capture was asked for
 	Written,
 	Failed,
+}
+
+// The parts of a frame that are timed, for the `bench` script (script_bench.odin). app_frame times
+// each of them with a monotonic clock in every frame, and prints nothing: only the bench reads them.
+Frame_Section :: enum {
+	Ui, // Dear ImGui's new frame, the panels, and imgui.Render
+	Camera, // the camera update and any framing, the camera for raylib, and the clip planes
+	Pick, // hovering and clicking in the view (view_pointer)
+	Draw, // from BeginDrawing to EndMode3D: the boxes and the lines and what else view_draw draws
+	Boxes, // inside Draw: the two loops of view_draw over the boxes
+	Lines, // inside Draw: the rest of view_draw (lines, dashes, crosses, the outline of the hovered box)
+	Labels, // view_draw_labels
+	Imgui, // impl_render, the draw of the panels
+	Capture, // the screenshot, in a frame that has one
+	Swap, // EndDrawing
+	Total, // the whole of app_frame
+}
+
+Frame_Times :: [Frame_Section]time.Duration
+
+// The clock of one frame: `lap` adds the time since the last lap, or since the start of the frame,
+// to a section.
+Frame_Clock :: struct {
+	start, last: time.Tick,
+	times:       Frame_Times,
+}
+
+frame_clock_start :: proc() -> Frame_Clock {
+	now := time.tick_now()
+	return {start = now, last = now}
+}
+
+lap :: proc(clock: ^Frame_Clock, section: Frame_Section) {
+	now := time.tick_now()
+	clock.times[section] += time.tick_diff(clock.last, now)
+	clock.last = now
 }
 
 // Opens the window, runs until done, and returns the exit status. The graph, the layouts, and the
@@ -153,7 +191,11 @@ run_frames :: proc(app: ^App, script: Script, has_script: bool, interactive: boo
 			}
 		}
 
-		switch app_frame(app, input, capture_path) {
+		result := app_frame(app, input, capture_path)
+		if running.bench != nil {
+			bench_frame_done(running.bench, app.frame_times, capture_path != "")
+		}
+		switch result {
 		case .None:
 		case .Written:
 			if has_script {
@@ -177,8 +219,10 @@ run_frames :: proc(app: ^App, script: Script, has_script: bool, interactive: boo
 
 // One frame: Dear ImGui sees the input first and builds the panels, the camera gets what Dear ImGui
 // leaves, then the boxes, the edges, the names, and the panels are drawn, and a capture is written
-// when asked for.
+// when asked for. The parts are timed into app.frame_times, in every frame, and the `bench` script
+// is the only reader.
 app_frame :: proc(app: ^App, input: renderer.Input_Frame, capture_path: string) -> Capture_Result {
+	clock := frame_clock_start()
 	window := [2]f32{f32(input.window_size.x), f32(input.window_size.y)}
 	app.window = window
 	app.rects = ui.window_rects(window)
@@ -187,6 +231,7 @@ app_frame :: proc(app: ^App, input: renderer.Input_Frame, capture_path: string) 
 	imgui.NewFrame()
 	ui.ui_draw(&app.panels, app.g, &app.state, &app.camera, app_hover(app), window)
 	imgui.Render()
+	lap(&clock, .Ui)
 
 	// While Dear ImGui wants the pointer or the keyboard, the camera does not.
 	io := imgui.GetIO()
@@ -219,6 +264,7 @@ app_frame :: proc(app: ^App, input: renderer.Input_Frame, capture_path: string) 
 		app_frame_selection(app)
 	}
 	app.raylib_camera = renderer.camera_to_raylib(app.camera, window, app.rects.view)
+	lap(&clock, .Camera)
 	// Hovering and clicking in the view, with what Dear ImGui left of the pointer.
 	renderer.view_pointer(
 		&app.r,
@@ -230,21 +276,32 @@ app_frame :: proc(app: ^App, input: renderer.Input_Frame, capture_path: string) 
 		window,
 		app.rects.view,
 	)
+	lap(&clock, .Pick)
 	near, far := renderer.camera_clip_planes(app.camera)
 	renderer.SetClipPlanes(near, far)
+	lap(&clock, .Camera)
 
 	rl.BeginDrawing()
 	rl.ClearBackground(renderer.BACKGROUND_COLOR)
 	rl.BeginMode3D(app.raylib_camera)
 	renderer.view_draw(&app.r, &app.state, app.camera.preset)
 	rl.EndMode3D()
+	lap(&clock, .Draw)
 	renderer.view_draw_labels(&app.r, &app.state, app.camera.preset, app.raylib_camera, window)
+	lap(&clock, .Labels)
 	ui.impl_render(imgui.GetDrawData())
+	lap(&clock, .Imgui)
 	result := Capture_Result.None
 	if capture_path != "" {
 		result = .Written if renderer.capture_screenshot(capture_path) else .Failed
 	}
+	lap(&clock, .Capture)
 	rl.EndDrawing()
+	lap(&clock, .Swap)
+	clock.times[.Boxes] = app.r.frame.boxes_time
+	clock.times[.Lines] = app.r.frame.lines_time
+	clock.times[.Total] = time.tick_diff(clock.start, clock.last)
+	app.frame_times = clock.times
 	return result
 }
 

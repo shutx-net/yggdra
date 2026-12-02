@@ -7,6 +7,7 @@ import "core:math"
 import "core:mem"
 import "core:slice"
 import "core:strings"
+import "core:time"
 import rl "vendor:raylib"
 
 // What a box is, for its color and its name in the status bar.
@@ -509,6 +510,11 @@ Frame_Record :: struct {
 	markers:       [dynamic]i32, // the boxes that a cross was drawn on
 	fill:          []rl.Color, // per box: the color of its solid, set for the boxes that were drawn
 	labels:        [dynamic]Placed_Label, // the names that were drawn
+	// Where view_draw spent its time in the last frame, for the bench of the scripted runs: the two
+	// loops over the boxes, and the rest of it (the lines, the dashes, the crosses, and the outline
+	// of the hovered box). Set every frame, and read by no check.
+	boxes_time:    time.Duration,
+	lines_time:    time.Duration,
 }
 
 // The boxes of the layouts in both meanings, the hovered box, and what the last frame drew. The
@@ -650,6 +656,7 @@ view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 	r.frame.drawn_lines = {}
 	r.frame.drawn_markers = 0
 	clear(&r.frame.markers)
+	boxes_start := time.tick_now()
 	for box, i in boxes {
 		if !box_shown(s.shown.visible, i) {
 			continue
@@ -665,6 +672,8 @@ view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 		}
 		rl.DrawCubeWiresV(box.center, box.size, box_line_color(r.frame.fill[i], box_role(s, box)))
 	}
+	lines_start := time.tick_now()
+	r.frame.boxes_time = time.tick_diff(boxes_start, lines_start)
 
 	// The lines that are not highlighted come first, so that the highlighted ones lie over them. A
 	// line of the concrete calls and of the imports is solid. A line of the calls of a method of an
@@ -705,6 +714,7 @@ view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 		box := boxes[r.hovered]
 		rl.DrawCubeWiresV(box.center, box.size + HOVER_MARGIN, COLOR_HOVER)
 	}
+	r.frame.lines_time = time.tick_since(lines_start)
 }
 
 // The width of a name in raylib's default font. It needs a window.

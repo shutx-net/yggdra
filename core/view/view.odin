@@ -196,6 +196,31 @@ set_expanded :: proc(s: ^State, box: i32, expanded: bool) -> bool {
 	return true
 }
 
+// Sets the whole expansion at once: `expanded` has one flag for each box, in the graph's numbering,
+// and the flag of a box that cannot expand counts as false, as the flags of set_expanded leave it. What
+// the expansion shows and the aggregates under it are made again once, where one set_expanded for
+// every box would make them again for each box that changes, and a call that changes something is
+// one step of `structure_version`. A slice that is not one flag per box is refused: nothing changes
+// and the result is false. The result says whether the expansion changed, and flags that are the
+// expansion already change nothing and count nothing.
+set_expansion :: proc(s: ^State, expanded: []bool) -> bool {
+	if len(expanded) != len(s.expanded) {
+		return false
+	}
+	changed := false
+	for flag, box in expanded {
+		want := flag && graph.can_expand(s.g, i32(box))
+		if s.expanded[box] != want {
+			s.expanded[box] = want
+			changed = true
+		}
+	}
+	if changed {
+		reshape(s)
+	}
+	return changed
+}
+
 // Expands a collapsed box and collapses an expanded one. Returns false, and changes nothing, for a
 // box that cannot expand.
 toggle_expanded :: proc(s: ^State, box: i32) -> bool {

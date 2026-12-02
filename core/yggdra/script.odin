@@ -49,6 +49,7 @@ Target_Kind :: enum {
 	Box_Top, // a point of the top of the box (index) that picks that box in the last frame's view
 	Corner, // a point of the view, in its bottom left corner, that no box covers
 	View_Centre, // the middle of the view
+	View_Grid, // index: the centre of the cell i of a grid of 10 columns and 6 rows over the view, row by row
 	Switch_2d, // the radio buttons of the left panel
 	Switch_3d,
 	Kind_Imports,
@@ -150,6 +151,8 @@ Script :: struct {
 	// What the `calls` script works on: `subject` is a declaration, `package_node` its package, and
 	// `container` the type or interface that holds it when it is a method, else -1.
 	container:    i32,
+	// What the `bench` script works on, and what it records. nil for every other script.
+	bench:        ^Bench,
 }
 
 // Builds the script of that name for a graph. error is "" when it worked, else the reason: the
@@ -173,6 +176,8 @@ script_make :: proc(
 		return script_tour(app, allocator)
 	case "calls":
 		return script_calls(app, allocator)
+	case "bench":
+		return script_bench(app, allocator)
 	}
 	return {}, fmt.tprintf("unknown script %q", name)
 }
@@ -1192,6 +1197,19 @@ rect_centre :: proc(rect: renderer.Rect) -> [2]f32 {
 	return (rect.min + rect.max) * 0.5
 }
 
+// The grid that the `bench` script moves the pointer over: GRID_COLUMNS by GRID_ROWS cells.
+GRID_COLUMNS :: 10
+GRID_ROWS :: 6
+GRID_POINTS :: GRID_COLUMNS * GRID_ROWS
+
+// The centre of the cell `index` of the grid over a rectangle, row by row: the cells 0 to 9 are the
+// first row, from the left.
+grid_point :: proc(rect: renderer.Rect, index: int) -> [2]f32 {
+	column, row := index % GRID_COLUMNS, index / GRID_COLUMNS
+	cell := (rect.max - rect.min) / [2]f32{GRID_COLUMNS, GRID_ROWS}
+	return rect.min + [2]f32{f32(column) + 0.5, f32(row) + 0.5} * cell
+}
+
 // The window position of a target, from what the app and the panels recorded in the last frame.
 resolve_target :: proc(
 	env: ^Script_Env,
@@ -1209,6 +1227,11 @@ resolve_target :: proc(
 		return {app.rects.view.min.x + 6, app.rects.view.max.y - 6}, true, ""
 	case .View_Centre:
 		return rect_centre(app.rects.view), true, ""
+	case .View_Grid:
+		if target.index < 0 || target.index >= GRID_POINTS {
+			return {}, false, fmt.tprintf("the grid of the view has no point %d", target.index)
+		}
+		return grid_point(app.rects.view, target.index), true, ""
 	case .Switch_2d:
 		return rect_centre(app.panels.switch_2d), true, ""
 	case .Switch_3d:
