@@ -26,7 +26,16 @@ const excludedMessage = "excluded by the build configuration"
 // out. The go command lists the excluded files of the packages that it
 // reports. The directories that it does not report (every Go file excluded, and
 // no loaded package imports it) are found by walking the root, with the
-// ignore rules of its go.mod. The writer sorts the diagnostics and drops exact
+// ignore rules of its go.mod.
+//
+// The walk's warnings are left out when what ./... covered is not known: when
+// the go command's own walk stopped at a directory that it cannot read, below
+// a directory named vendor too, which it reports as an error of the pattern
+// (see patternFailed), and when the walk could not read the root or a
+// directory that it entered (see unreportedGoFiles). Either signal is enough.
+// The warnings of the files that the go command lists stay, and so does the
+// error of the pattern, an error diagnostic without a loc, which says why the
+// others are gone. The writer sorts the diagnostics and drops exact
 // duplicates.
 func diagnostics(rw rewriter, s scope, ignore ignoreRules, all []*packages.Package) []diagnostic {
 	var out []diagnostic
@@ -60,16 +69,22 @@ func diagnostics(rw rewriter, s scope, ignore ignoreRules, all []*packages.Packa
 			}
 		}
 	}
-	for _, file := range unreportedGoFiles(rw.root, reportedDirs(all), ignore) {
-		// The go command reports a directory whose import path is malformed (a
-		// directory named `my dir`) with an error and no Dir, and
-		// go/packages cuts the path of the package at the space, so the load
-		// cannot say which directory it reported. The walk gives such a
-		// directory no warning, whatever its files are.
-		if module.CheckImportPath(path.Join(s.modulePath, path.Dir(file))) != nil {
-			continue
+	if !patternFailed(all) {
+		walked, complete := unreportedGoFiles(rw.root, reportedDirs(all), ignore)
+		if !complete {
+			walked = nil
 		}
-		excluded = append(excluded, filepath.Join(rw.root, filepath.FromSlash(file)))
+		for _, file := range walked {
+			// The go command reports a directory whose import path is malformed
+			// (a directory named `my dir`) with an error and no Dir, and
+			// go/packages cuts the path of the package at the space, so the load
+			// cannot say which directory it reported. The walk gives such a
+			// directory no warning, whatever its files are.
+			if module.CheckImportPath(path.Join(s.modulePath, path.Dir(file))) != nil {
+				continue
+			}
+			excluded = append(excluded, filepath.Join(rw.root, filepath.FromSlash(file)))
+		}
 	}
 	for _, file := range excluded {
 		if loc, _ := rw.position(file, 0, 0); loc != nil {
@@ -85,6 +100,20 @@ func diagnostics(rw rewriter, s scope, ignore ignoreRules, all []*packages.Packa
 func isGoSource(name string) bool {
 	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") &&
 		!strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+}
+
+// patternFailed reports whether the loaded packages include the go command's
+// record of a failed match of the pattern that load passes: the package whose
+// import path is loadPattern, with no directory and at least one error. The go
+// command's walk of ./... stops at the first directory that it cannot read, and
+// below a directory named vendor too, and then reports the error of the pattern
+// (`pattern ./...: open b: permission denied`) as that package. Packages that it
+// listed before the stop are reported, but what the walk would have covered
+// after it is not known.
+func patternFailed(all []*packages.Package) bool {
+	return slices.ContainsFunc(all, func(p *packages.Package) bool {
+		return p.PkgPath == loadPattern && p.Dir == "" && len(p.Errors) > 0
+	})
 }
 
 // reportedDirs returns the directories that the load reported: the Dir of every
@@ -114,14 +143,21 @@ func reportedDirs(all []*packages.Package) map[string]bool {
 // directory that holds a go.mod (another module). The root is exempt from the
 // rules by name and from the go.mod rule. A directory named vendor is itself
 // covered, but what lies below it is not. A symbolic link to a directory is
-// not followed, and a directory that cannot be read is skipped. The walk only
-// lists directory entries: it opens no file and starts no process.
-func unreportedGoFiles(root string, reported map[string]bool, ignore ignoreRules) []string {
-	var files []string
+// not followed. The walk only lists directory entries: it opens no file and
+// starts no process.
+//
+// complete is false when the walk could not read the root or a directory that
+// it entered. What ./... covers there is not known, so the files are not
+// to be trusted: diagnostics gives no warning for them. A directory that the
+// walk does not enter is never read, so it does not make the walk incomplete.
+// The files are the same on every run either way.
+func unreportedGoFiles(root string, reported map[string]bool, ignore ignoreRules) (files []string, complete bool) {
+	complete = true
 	var walk func(dir, rel string)
 	walk = func(dir, rel string) {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
+			complete = false
 			return
 		}
 		top := rel == ""
@@ -156,7 +192,7 @@ func unreportedGoFiles(root string, reported map[string]bool, ignore ignoreRules
 		walk(filepath.Clean(root), "")
 	}
 	slices.Sort(files)
-	return files
+	return files, complete
 }
 
 // ignoreRules are the ignore directives of a go.mod, read as the go command

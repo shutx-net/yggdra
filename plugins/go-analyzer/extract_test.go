@@ -1106,7 +1106,7 @@ func TestUnreportedGoFiles(t *testing.T) {
 	// Nothing is reported: the Go files of every directory, below a directory
 	// that is a directory named like a Go file as well, and the files
 	// at the root.
-	got := unreportedGoFiles(root, nil, none)
+	got, _ := unreportedGoFiles(root, nil, none)
 	want := []string{"a/dir.go/b.go", "a/x.go", "b/c/z.go", "b/y.go", "root.go"}
 	if !slices.Equal(got, want) {
 		t.Errorf("nothing reported: %q, want %q", got, want)
@@ -1116,7 +1116,7 @@ func TestUnreportedGoFiles(t *testing.T) {
 	// assigned to its package: the walk knows directories only. The directories
 	// below it are still its own business.
 	reported := map[string]bool{filepath.Join(root, "b"): true, filepath.Join(root, "a", "dir.go"): true, root: true}
-	got = unreportedGoFiles(root, reported, none)
+	got, _ = unreportedGoFiles(root, reported, none)
 	want = []string{"a/x.go", "b/c/z.go"}
 	if !slices.Equal(got, want) {
 		t.Errorf("b, a/dir.go, and the root reported: %q, want %q", got, want)
@@ -1124,20 +1124,27 @@ func TestUnreportedGoFiles(t *testing.T) {
 
 	// An ignored directory and its subtree are left out, and the root is
 	// never ignored by a name.
-	got = unreportedGoFiles(root, nil, newIgnoreRules([]string{"./b", "dir.go"}))
+	got, _ = unreportedGoFiles(root, nil, newIgnoreRules([]string{"./b", "dir.go"}))
 	want = []string{"a/x.go", "root.go"}
 	if !slices.Equal(got, want) {
 		t.Errorf("b and dir.go ignored: %q, want %q", got, want)
 	}
 
 	// The same result when the walk runs twice.
-	if again := unreportedGoFiles(root, nil, none); !slices.Equal(again, unreportedGoFiles(root, nil, none)) {
+	again, _ := unreportedGoFiles(root, nil, none)
+	if second, _ := unreportedGoFiles(root, nil, none); !slices.Equal(again, second) {
 		t.Errorf("two walks differ: %q", again)
 	}
 
-	// A root that does not exist or is no directory has nothing to list.
-	if got := unreportedGoFiles(filepath.Join(root, "no-such-dir"), nil, none); len(got) != 0 {
-		t.Errorf("a missing root: %q, want none", got)
+	// A root that does not exist or is no directory has nothing to list, and
+	// the walk of it is not complete.
+	if got, complete := unreportedGoFiles(filepath.Join(root, "no-such-dir"), nil, none); len(got) != 0 || complete {
+		t.Errorf("a missing root: %q, complete = %v; want none and false", got, complete)
+	}
+
+	// A complete walk says so.
+	if _, complete := unreportedGoFiles(root, nil, none); !complete {
+		t.Errorf("a root that was read: complete = false, want true")
 	}
 }
 
@@ -1154,7 +1161,7 @@ func TestUnreportedGoFilesIgnoresTheNameOfTheRoot(t *testing.T) {
 			writeFile(t, filepath.Join(root, "go.mod"), plainGoMod)
 			writeFile(t, filepath.Join(root, "root.go"), "package m\n")
 			writeFile(t, filepath.Join(root, "sub", "s.go"), "package sub\n")
-			got := unreportedGoFiles(root, nil, newIgnoreRules(nil))
+			got, _ := unreportedGoFiles(root, nil, newIgnoreRules(nil))
 			if want := []string{"root.go", "sub/s.go"}; !slices.Equal(got, want) {
 				t.Errorf("root %s: %q, want %q", root, got, want)
 			}
@@ -1162,26 +1169,279 @@ func TestUnreportedGoFilesIgnoresTheNameOfTheRoot(t *testing.T) {
 	}
 }
 
-// TestUnreportedGoFilesSkipsUnreadableDirectories checks that a directory that
-// cannot be read is left out, with everything below it, and the rest is listed.
-func TestUnreportedGoFilesSkipsUnreadableDirectories(t *testing.T) {
+// lockDirectory makes dir unreadable and registers the restoration of its mode
+// for the end of the test, so that the temporary directory can be removed. It
+// skips the test when the process runs as root, which reads every directory, or
+// when the mode leaves the directory readable. Call it after t.TempDir or
+// newModule: cleanups run last first, so the mode is back before the removal.
+func lockDirectory(t *testing.T, dir string) {
+	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every directory")
 	}
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "ok", "x.go"), "package ok\n")
-	writeFile(t, filepath.Join(root, "locked", "y.go"), "package locked\n")
-	writeFile(t, filepath.Join(root, "locked", "below", "z.go"), "package below\n")
-	if err := os.Chmod(filepath.Join(root, "locked"), 0); err != nil {
+	if err := os.Chmod(dir, 0); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(filepath.Join(root, "locked"), 0o755) })
-	if _, err := os.ReadDir(filepath.Join(root, "locked")); err == nil {
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	if _, err := os.ReadDir(dir); err == nil {
 		t.Skip("the directory is readable")
 	}
-	got := unreportedGoFiles(root, nil, newIgnoreRules(nil))
-	if want := []string{"ok/x.go"}; !slices.Equal(got, want) {
-		t.Errorf("unreportedGoFiles = %q, want %q", got, want)
+}
+
+// TestUnreportedGoFilesReportsUnreadableDirectories checks that the walk says
+// when it could not read a directory that it entered, the root included, and
+// that it says nothing of a directory that it never enters: one below a name
+// that ./... leaves out, one that an ignore rule names, one inside another
+// module, and one below a directory named vendor. The go command enters none of
+// them either, apart from the one below vendor, where only its match leaves the
+// directory out and its walk fails (the pattern's record covers that one: see
+// TestUnreadableDirectoryEndToEnd).
+func TestUnreportedGoFilesReportsUnreadableDirectories(t *testing.T) {
+	none := newIgnoreRules(nil)
+
+	// A directory that the walk enters and cannot read, at each depth.
+	for _, locked := range []string{"locked", "deep/er/locked"} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "ok", "x.go"), "package ok\n")
+		writeFile(t, filepath.Join(root, filepath.FromSlash(locked), "y.go"), "package locked\n")
+		writeFile(t, filepath.Join(root, filepath.FromSlash(locked), "below", "z.go"), "package below\n")
+		lockDirectory(t, filepath.Join(root, filepath.FromSlash(locked)))
+		if _, complete := unreportedGoFiles(root, nil, none); complete {
+			t.Errorf("%s cannot be read: complete = true, want false", locked)
+		}
+	}
+
+	// The root itself: no file, and not complete.
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "root.go"), "package root\n")
+	lockDirectory(t, root)
+	if got, complete := unreportedGoFiles(root, nil, none); len(got) != 0 || complete {
+		t.Errorf("a root that cannot be read: %q, complete = %v; want no file and false", got, complete)
+	}
+
+	// Directories that the walk never enters: complete, and the rest is listed.
+	root = t.TempDir()
+	for name, content := range (goModule{
+		"ok/x.go":              "package ok\n",
+		"_skip/locked/s.go":    excludedSource,
+		".skip/locked/s.go":    excludedSource,
+		"testdata/locked/t.go": excludedSource,
+		"ign/locked/i.go":      excludedSource,
+		"nested/go.mod":        "module example.com/nested\n\ngo 1.27.0\n",
+		"nested/locked/n.go":   excludedSource,
+		"sub/vendor/v.go":      "package vendor\n",
+		"sub/vendor/x/x.go":    "package x\n",
+	}) {
+		writeFile(t, filepath.Join(root, name), content)
+	}
+	locked := []string{"_skip/locked", ".skip/locked", "testdata/locked", "ign/locked", "nested/locked", "sub/vendor/x"}
+	for _, dir := range locked {
+		lockDirectory(t, filepath.Join(root, filepath.FromSlash(dir)))
+	}
+	got, complete := unreportedGoFiles(root, nil, newIgnoreRules([]string{"./ign"}))
+	if want := []string{"ok/x.go", "sub/vendor/v.go"}; !slices.Equal(got, want) || !complete {
+		t.Errorf("%q cannot be read, and the walk never enters them: %q, complete = %v; want %q and true", locked, got, complete, want)
+	}
+}
+
+// walkDiagnostics calls diagnostics for a module at dir whose path is
+// example.com/m, as analyze does. The rewriter has no GOROOT and no module
+// cache, which it skips.
+func walkDiagnostics(dir string, all []*packages.Package) []diagnostic {
+	return diagnostics(rewriter{root: dir}, scope{modulePath: "example.com/m", root: dir}, newIgnoreRules(nil), all)
+}
+
+// diagnosticLines returns the severity and message of each diagnostic, and the
+// file of its loc, if any, in one line each.
+func diagnosticLines(diags []diagnostic) []string {
+	var lines []string
+	for _, d := range diags {
+		line := d.Severity + ": " + d.Message
+		if d.Loc != nil {
+			line += " @ " + d.Loc.File
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// TestUnreadableDirectoryEndToEnd checks the warnings of a module in which the
+// go command's walk of ./... stopped at a directory that it cannot read. What ./...
+// covers after that is not known, so no file that only the walk finds is a
+// warning (c/c.go, d/d.go, and rootx.go here are false ones, and so is z/z.go
+// below). The files that the go command lists as ignored for the packages that it
+// reported stay, and the go command's error for the pattern is an error
+// diagnostic without a loc, which says why.
+func TestUnreadableDirectoryEndToEnd(t *testing.T) {
+	tests := []struct {
+		name     string
+		files    goModule
+		locked   string   // the directory that cannot be read
+		warnings []string // the files of the warnings
+		wantErr  string   // the end of the error's message
+	}{
+		{
+			name: "below the root",
+			files: goModule{
+				// Package a is reported before the walk stops at b, so its
+				// excluded file is a warning. The files after b in the order of
+				// the walk are not: nothing says that they were covered.
+				"a/a.go":       "package a\n",
+				"a/gen.go":     excludedSource,
+				"rootx.go":     excludedSource,
+				"b/inner/i.go": "package inner\n",
+				"c/c.go":       "package c\n",
+				"d/d.go":       excludedSource,
+			},
+			locked:   "b",
+			warnings: []string{"a/gen.go"},
+			wantErr:  "open b: permission denied",
+		},
+		{
+			name: "below a directory named vendor",
+			files: goModule{
+				// The walk does not enter sub/vendor/x, but the go command's walk
+				// does, and stops there.
+				"a/a.go":            "package a\n",
+				"sub/vendor/x/x.go": "package x\n",
+				"z/z.go":            excludedSource,
+			},
+			locked:  "sub/vendor/x",
+			wantErr: "open sub/vendor/x: permission denied",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newModule(t, plainGoMod)
+			for name, content := range tt.files {
+				writeFile(t, filepath.Join(dir, name), content)
+			}
+			lockDirectory(t, filepath.Join(dir, filepath.FromSlash(tt.locked)))
+
+			_, _, diags := decodeStream(t, analyzeDir(t, dir, linuxAMD64))
+			var warnings, errs []string
+			for _, d := range diags {
+				switch {
+				case d.Severity == severityWarning && d.Loc != nil:
+					warnings = append(warnings, d.Loc.File)
+				case d.Severity == severityError && d.Loc == nil:
+					errs = append(errs, d.Message)
+				default:
+					t.Errorf("unexpected diagnostic %+v", d)
+				}
+			}
+			slices.Sort(warnings)
+			if !slices.Equal(warnings, tt.warnings) {
+				t.Errorf("warnings for %q, want %q", warnings, tt.warnings)
+			}
+			if len(errs) != 1 || !strings.HasPrefix(errs[0], "pattern ./...:") || !strings.HasSuffix(errs[0], tt.wantErr) {
+				t.Errorf("errors %q, want one that starts with `pattern ./...:` and ends with %q", errs, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestUnreadableDirectoryPatternRecordLeavesOutTheWalk checks the first signal
+// that the walk cannot be trusted: the loaded packages include the go command's
+// record of a failed match, the package named by the pattern, with no directory
+// and an error. The root is readable here, so the walk alone would list x/x.go.
+func TestUnreadableDirectoryPatternRecordLeavesOutTheWalk(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "x", "x.go"), excludedSource)
+	const msg = "pattern ./...: open b: permission denied"
+	record := func() *packages.Package {
+		return &packages.Package{ID: "./...", PkgPath: "./...", Errors: []packages.Error{{Pos: "-", Msg: msg, Kind: packages.ListError}}}
+	}
+
+	// The control: with no load error, the walk's warning is there.
+	if got, want := diagnosticLines(walkDiagnostics(dir, nil)), []string{"warning: excluded by the build configuration @ x/x.go"}; !slices.Equal(got, want) {
+		t.Errorf("control: %q, want %q", got, want)
+	}
+
+	// The record: its error, and no warning from the walk.
+	if got, want := diagnosticLines(walkDiagnostics(dir, []*packages.Package{record()})), []string{"error: " + msg}; !slices.Equal(got, want) {
+		t.Errorf("with the pattern's record: %q, want %q", got, want)
+	}
+
+	// A package is that record only when its path is the pattern, it has no
+	// directory, and it has an error.
+	withDir := record()
+	withDir.Dir = dir
+	noError := record()
+	noError.Errors = nil
+	other := record()
+	other.ID, other.PkgPath = "example.com/m/b", "example.com/m/b"
+	for name, p := range map[string]*packages.Package{"a directory": withDir, "no error": noError, "another path": other} {
+		t.Run(name, func(t *testing.T) {
+			warnings := 0
+			for _, d := range walkDiagnostics(dir, []*packages.Package{p}) {
+				if d.Severity == severityWarning && d.Loc != nil && d.Loc.File == "x/x.go" {
+					warnings++
+				}
+			}
+			if warnings != 1 {
+				t.Errorf("a package with %s is not the record of a failed match: the walk's warning of x/x.go is there %d times, want 1", name, warnings)
+			}
+		})
+	}
+}
+
+// TestUnreadableDirectoryIncompleteWalkGivesNoWarning checks the second signal:
+// the walk could not read a directory that it entered, so diagnostics adds no
+// warning from it, whatever the loaded packages say. The warning of a directory
+// that it could read is the control.
+func TestUnreadableDirectoryIncompleteWalkGivesNoWarning(t *testing.T) {
+	control := t.TempDir()
+	writeFile(t, filepath.Join(control, "x", "x.go"), excludedSource)
+	writeFile(t, filepath.Join(control, "y", "y.go"), "package y\n")
+	if got, want := diagnosticLines(walkDiagnostics(control, nil)), []string{"warning: excluded by the build configuration @ x/x.go", "warning: excluded by the build configuration @ y/y.go"}; !slices.Equal(got, want) {
+		t.Errorf("control: %q, want %q", got, want)
+	}
+
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "x", "x.go"), excludedSource)
+	writeFile(t, filepath.Join(dir, "y", "y.go"), "package y\n")
+	lockDirectory(t, filepath.Join(dir, "y"))
+	if got := diagnosticLines(walkDiagnostics(dir, nil)); len(got) != 0 {
+		t.Errorf("a directory that the walk cannot read: %q, want no diagnostic", got)
+	}
+}
+
+// TestUnreadableDirectoriesThatNothingEntersChangeNothing checks, end to end,
+// that an unreadable directory that neither the go command nor the walk enters
+// is no error and leaves the walk's warnings alone: one below a name that starts
+// with . or _, below testdata, one that an ignore directive names, and one inside
+// another module.
+func TestUnreadableDirectoriesThatNothingEntersChangeNothing(t *testing.T) {
+	dir := newModule(t, ignoreGoMod)
+	locked := []string{"_skip/locked", ".skip/locked", "testdata/locked", "ign/locked", "nested/locked"}
+	for name, content := range (goModule{
+		"ok/ok.go":             "package ok\n",
+		"d/d.go":               excludedSource,
+		"_skip/locked/s.go":    excludedSource,
+		".skip/locked/s.go":    excludedSource,
+		"testdata/locked/t.go": excludedSource,
+		"ign/locked/i.go":      excludedSource,
+		"nested/go.mod":        "module example.com/nested\n\ngo 1.27.0\n",
+		"nested/locked/n.go":   excludedSource,
+	}) {
+		writeFile(t, filepath.Join(dir, name), content)
+	}
+	for _, d := range locked {
+		lockDirectory(t, filepath.Join(dir, filepath.FromSlash(d)))
+	}
+
+	_, _, diags := decodeStream(t, analyzeDir(t, dir, linuxAMD64))
+	var got []string
+	for _, d := range diags {
+		if d.Severity != severityWarning || d.Loc == nil {
+			t.Errorf("unexpected diagnostic %+v: the directories %q are entered by nothing", d, locked)
+			continue
+		}
+		got = append(got, d.Loc.File)
+	}
+	if want := []string{"d/d.go"}; !slices.Equal(got, want) {
+		t.Errorf("warnings for %q, want %q", got, want)
 	}
 }
 
@@ -1274,7 +1534,11 @@ func TestReadIgnore(t *testing.T) {
 // itself: with a Go file that builds in every directory, the directories that
 // `go list -e ./...` reports are exactly the directories whose files the walk
 // lists when nothing is reported. A release of Go that changes what ./...
-// covers fails this test.
+// covers fails this test. It also fails when the go command reports an error
+// for a package of the module, which includes the error of the pattern itself
+// (it names the package ./..., with no directory, as the load sees it): the
+// module has no directory that cannot be read, so the go command's walk covers
+// every directory that it enters.
 func TestWalkAgreesWithGoList(t *testing.T) {
 	goPath, _, env := realGoEnv(t, "linux", "amd64")
 	root := newModule(t, ignoreGoMod)
@@ -1294,12 +1558,23 @@ func TestWalkAgreesWithGoList(t *testing.T) {
 		writeFile(t, filepath.Join(root, filepath.FromSlash(d), "b.go"), "package b\n")
 	}
 
-	out, err := runGo(context.Background(), goPath, root, env, "list", "-e", "-f", "{{.Dir}}", "./...")
+	// One line for each package: its directory, a tab, and its error, if any.
+	// A package without an error prints nothing after the tab ({{.Error}} alone
+	// would print <nil>).
+	out, err := runGo(context.Background(), goPath, root, env, "list", "-e", "-f", "{{.Dir}}\t{{with .Error}}{{.}}{{end}}", "./...")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var covered []string
-	for _, dir := range strings.Fields(string(out)) {
+	for _, line := range strings.Split(string(out), "\n") {
+		if line == "" {
+			continue
+		}
+		dir, problem, _ := strings.Cut(line, "\t")
+		if problem != "" {
+			t.Errorf("go list -e ./... reports an error: %q", line)
+			continue
+		}
 		rel, err := filepath.Rel(root, dir)
 		if err != nil {
 			t.Fatal(err)
@@ -1309,7 +1584,8 @@ func TestWalkAgreesWithGoList(t *testing.T) {
 	slices.Sort(covered)
 
 	var walked []string
-	for _, file := range unreportedGoFiles(root, nil, newIgnoreRules(readIgnore(root))) {
+	files, _ := unreportedGoFiles(root, nil, newIgnoreRules(readIgnore(root)))
+	for _, file := range files {
 		walked = append(walked, path.Dir(file))
 	}
 	slices.Sort(walked)
