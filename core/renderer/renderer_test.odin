@@ -4428,3 +4428,855 @@ test_the_matrix_product_is_rlgls_with_the_modelview_first :: proc(t: ^testing.T)
 		transmute(Gl_Matrix)right,
 	)
 }
+
+// ---------------------------------------------------------------------------
+// Placing the names through a grid, and measuring each name once. The oracle of these tests is
+// place_labels as it was at 6a361db, kept below as a procedure of the test file.
+
+// place_labels as it was at 6a361db: the clash test of each attempt looks at every rectangle that
+// is placed.
+@(private = "file")
+place_labels_at_head :: proc(
+	candidates: []Label_Candidate,
+	max_count: int,
+	allocator := context.allocator,
+) -> []Placed_Label {
+	if max_count <= 0 || len(candidates) == 0 {
+		return nil
+	}
+	order := slice.clone(candidates, context.temp_allocator)
+	slice.sort_by(order, proc(a, b: Label_Candidate) -> bool {
+		switch {
+		case a.forced != b.forced:
+			return a.forced
+		case a.tier != b.tier:
+			return a.tier < b.tier
+		case a.size != b.size:
+			return a.size > b.size
+		}
+		return a.box < b.box
+	})
+
+	placed := make([dynamic]Placed_Label, 0, min(len(order), max_count), context.temp_allocator)
+	for candidate in order {
+		if len(placed) >= max_count {
+			break
+		}
+		// The places that a forced label tries: where it is, then one line up, one line down, two
+		// lines up, and so on to three. An ordinary label tries only where it is.
+		attempts := 7 if candidate.forced else 1
+		for attempt in 0 ..< attempts {
+			step := f32((attempt + 1) / 2) * LABEL_LINE_HEIGHT
+			shift := -step if attempt % 2 == 1 else step
+			rect := candidate.rect
+			rect.y0 += shift
+			rect.y1 += shift
+			clash := false
+			for other in placed {
+				if rect.x0 < other.rect.x1 &&
+				   other.rect.x0 < rect.x1 &&
+				   rect.y0 < other.rect.y1 &&
+				   other.rect.y0 < rect.y1 {
+					clash = true
+					break
+				}
+			}
+			if clash {
+				continue
+			}
+			append(
+				&placed,
+				Placed_Label {
+					box = candidate.box,
+					x = candidate.x,
+					y = candidate.y + shift,
+					rect = rect,
+					inside = candidate.inside,
+					forced = candidate.forced,
+				},
+			)
+			break
+		}
+	}
+	return slice.clone(placed[:], allocator)
+}
+
+// The generator of these tests: splitmix64, made in each test from a seed of the test, so that a
+// run is the same everywhere and no test draws from the generator of the process or of the runner.
+@(private = "file")
+Test_Rng :: struct {
+	state: u64,
+}
+
+@(private = "file")
+rng_u64 :: proc(rng: ^Test_Rng) -> u64 {
+	rng.state += 0x9E3779B97F4A7C15
+	z := rng.state
+	z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
+	z = (z ~ (z >> 27)) * 0x94D049BB133111EB
+	return z ~ (z >> 31)
+}
+
+// A number in [0, 1).
+@(private = "file")
+rng_unit :: proc(rng: ^Test_Rng) -> f32 {
+	return f32(rng_u64(rng) >> 40) / f32(1 << 24)
+}
+
+@(private = "file")
+rng_range :: proc(rng: ^Test_Rng, low, high: f32) -> f32 {
+	return low + (high - low) * rng_unit(rng)
+}
+
+// A whole number in [0, n), for n above 0.
+@(private = "file")
+rng_below :: proc(rng: ^Test_Rng, n: int) -> int {
+	return int(rng_u64(rng) % u64(n))
+}
+
+// n candidates over an area of about `spread` pixels across, in the temporary allocator: some left
+// of the screen and above it, some far from the others, some on top of the others. On a lattice
+// the positions and widths are whole numbers on a coarse grid, so that rectangles lie exactly on
+// one another, touch along an edge, and have edges on the lines between the cells of the grid, and
+// sizes tie. A share of the candidates is forced.
+@(private = "file")
+random_label_candidates :: proc(
+	rng: ^Test_Rng,
+	n: int,
+	spread: f32,
+	lattice: bool,
+	forced_share: f32,
+) -> []Label_Candidate {
+	candidates := make([]Label_Candidate, n, context.temp_allocator)
+	for &c, i in candidates {
+		x := rng_range(rng, -200, spread)
+		y := rng_range(rng, -150, spread * 0.6)
+		width := rng_range(rng, 8, 220)
+		size := rng_range(rng, 0, 10000)
+		if lattice {
+			x = math.round(x / 8) * 8
+			y = math.round(y / 6) * 6
+			width = f32(rng_below(rng, 4) + 1) * 16
+			size = math.round(size / 1000) * 1000
+		}
+		c = Label_Candidate {
+			box    = i32(i),
+			tier   = u8(rng_below(rng, 3)),
+			size   = size,
+			x      = x + 1,
+			y      = y + 1,
+			rect   = {x, y, x + width, y + LABEL_LINE_HEIGHT},
+			inside = rng_below(rng, 2) == 0,
+			forced = rng_unit(rng) < forced_share,
+		}
+	}
+	return candidates
+}
+
+// The rectangle of an attempt of a forced label: moved up and down by whole lines.
+@(private = "file")
+attempt_rect :: proc(rect: Label_Rect, attempt: int) -> Label_Rect {
+	step := f32((attempt + 1) / 2) * LABEL_LINE_HEIGHT
+	shift := -step if attempt % 2 == 1 else step
+	moved := rect
+	moved.y0 += shift
+	moved.y1 += shift
+	return moved
+}
+
+@(private = "file")
+overlaps_any :: proc(placed: []Label_Rect, rect: Label_Rect) -> bool {
+	for other in placed {
+		if rects_overlap(rect, other) {
+			return true
+		}
+	}
+	return false
+}
+
+// The same names in the same places, in the same order. (Not slice.equal: a rectangle with a NaN
+// in it differs from itself.)
+@(private = "file")
+same_placed :: proc(a, b: []Placed_Label) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for entry, i in a {
+		if entry != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+@(test)
+test_the_grid_finds_the_clashes_that_the_test_over_every_rectangle_finds :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	rng := Test_Rng {
+		state = 8_20261202,
+	}
+	counts := [?]int{1, 2, 10, 60, 200}
+	spreads := [?]f32{60, 300, 1400, 6000}
+	shares := [?]f32{0, 0.5}
+	probes, clashes, inserted_total := 0, 0, 0
+	for round in 0 ..< 80 {
+		candidates := random_label_candidates(
+			&rng,
+			counts[round % len(counts)],
+			spreads[(round / len(counts)) % len(spreads)],
+			round % 2 == 1,
+			shares[(round / 2) % len(shares)],
+		)
+		grid, ok := label_grid_make(candidates, context.temp_allocator)
+		if !testing.expectf(t, ok, "round %d: no grid for %d candidates", round, len(candidates)) {
+			continue
+		}
+		inserted := make([dynamic]Label_Rect, context.temp_allocator)
+		// What place_labels asks of the grid: the attempts of each candidate, and the rectangle of
+		// the first attempt that is free goes in.
+		for c in candidates {
+			for attempt in 0 ..< 7 {
+				rect := attempt_rect(c.rect, attempt)
+				want := overlaps_any(inserted[:], rect)
+				got := label_grid_clash(&grid, rect)
+				probes += 1
+				if want {
+					clashes += 1
+				}
+				testing.expectf(
+					t,
+					got == want,
+					"round %d: the grid says %v and the test over every rectangle says %v for %v",
+					round,
+					got,
+					want,
+					rect,
+				)
+				if !want {
+					append(&inserted, rect)
+					label_grid_insert(&grid, rect)
+					inserted_total += 1
+					break
+				}
+			}
+		}
+		// Rectangles anywhere, far from the grid too: the grid has no cell outside itself, and its
+		// answer for such a rectangle is still the answer of the test over every rectangle.
+		for k in 0 ..< 60 {
+			x, y: f32
+			if k % 2 == 0 {
+				x, y = rng_range(&rng, -100000, 100000), rng_range(&rng, -100000, 100000)
+			} else {
+				x, y = rng_range(&rng, -300, 1500), rng_range(&rng, -300, 900)
+			}
+			rect := Label_Rect{x, y, x + rng_range(&rng, 0, 400), y + rng_range(&rng, 0, 40)}
+			probes += 1
+			testing.expectf(
+				t,
+				label_grid_clash(&grid, rect) == overlaps_any(inserted[:], rect),
+				"round %d: the grid and the test over every rectangle differ for %v",
+				round,
+				rect,
+			)
+		}
+	}
+	// Both answers are given in numbers: a grid that always says no (or yes) passes no more than
+	// a handful of these probes.
+	testing.expectf(
+		t,
+		clashes > 500 && inserted_total > 500 && probes > clashes + 500,
+		"%d probes, %d clashes, %d rectangles in the grid",
+		probes,
+		clashes,
+		inserted_total,
+	)
+}
+
+@(test)
+test_a_grid_is_made_for_the_rectangles_it_holds_and_not_for_the_others :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	made :: proc(candidates: []Label_Candidate) -> bool {
+		_, ok := label_grid_make(candidates, context.temp_allocator)
+		return ok
+	}
+	// What a window shows, and the rectangles that a forced name may be moved to.
+	screen := [?]Label_Candidate {
+		label(0, 1, 100, 0, 0, 30, 12),
+		label(1, 1, 90, 700, 400, 60, 12, forced = true),
+		label(2, 1, 80, 1270, 790, 40, 12),
+		label(3, 1, 70, -150, -100, 40, 12),
+	}
+	testing.expect(t, made(screen[:]), "the rectangles of a window")
+	// A rectangle that is a point or a line is held: it overlaps what covers it.
+	flat := [?]Label_Candidate{label(0, 1, 1, 10, 10, 0, 0), label(1, 1, 1, 10, 10, 30, 0)}
+	testing.expect(t, made(flat[:]), "rectangles with no area")
+	// Nothing is placed for no candidate, so there is nothing to hold.
+	testing.expect(t, !made(nil), "no candidates")
+
+	// A coordinate that is not finite, in any of the four places of a rectangle.
+	for bad in ([?]f32{math.nan_f32(), math.inf_f32(1), math.inf_f32(-1)}) {
+		for place in 0 ..< 4 {
+			candidates := screen
+			rect := &candidates[1].rect
+			switch place {
+			case 0:
+				rect.x0 = bad
+			case 1:
+				rect.y0 = bad
+			case 2:
+				rect.x1 = bad
+			case 3:
+				rect.y1 = bad
+			}
+			testing.expectf(t, !made(candidates[:]), "a rectangle with %v in place %d", bad, place)
+		}
+	}
+
+	// A rectangle that ends before it starts is in no cell, so the grid cannot say what it clashes
+	// with: place_labels tests every rectangle then.
+	backwards := screen
+	backwards[0].rect = {30, 0, 0, 12}
+	testing.expect(t, !made(backwards[:]), "a rectangle with x1 before x0")
+	backwards = screen
+	backwards[0].rect = {0, 12, 30, 0}
+	testing.expect(t, !made(backwards[:]), "a rectangle with y1 before y0")
+
+	// The cap: a strip of rectangles 24 pixels high has rows for its height and three lines above
+	// and below it, and as many columns as it is wide in cells. At the cap it is held, a column
+	// more and it is not.
+	rows := int(f32(24 + 6 * LABEL_LINE_HEIGHT) / f32(LABEL_GRID_CELL)) + 1
+	if !testing.expectf(
+		t,
+		LABEL_GRID_MAX_CELLS % rows == 0,
+		"%d rows do not divide the cap",
+		rows,
+	) {
+		return
+	}
+	columns := LABEL_GRID_MAX_CELLS / rows
+	strip := [?]Label_Candidate{label(0, 1, 1, 0, 0, 10, 24), label(1, 1, 1, 0, 0, 10, 24)}
+	strip[1].rect.x1 = f32(columns - 1) * f32(LABEL_GRID_CELL)
+	testing.expectf(t, made(strip[:]), "%d columns of %d rows, the cap", columns, rows)
+	strip[1].rect.x1 += f32(LABEL_GRID_CELL)
+	testing.expectf(t, !made(strip[:]), "%d columns of %d rows, over the cap", columns + 1, rows)
+
+	// Far away, as a camera inside a header band puts a name, and so far apart that the distance is
+	// not a number of the float's range.
+	far := screen
+	far[1].rect.x1 = 3e9
+	testing.expect(t, !made(far[:]), "a rectangle 3e9 pixels away")
+	far = screen
+	far[1].rect.y0 = -4e9
+	testing.expect(t, !made(far[:]), "a rectangle -4e9 pixels away")
+	wide := screen
+	wide[0].rect.x0 = -3e38
+	wide[1].rect.x1 = 3e38
+	testing.expect(t, !made(wide[:]), "rectangles 6e38 pixels apart")
+}
+
+@(test)
+test_place_labels_places_the_names_that_the_committed_code_placed :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	rng := Test_Rng {
+		state = 8_20261203,
+	}
+	// How many candidates, and how many sets of each: from none to what the window of a large
+	// graph holds, scattered, crowded, and on a lattice, with no forced name, a quarter forced, and
+	// every one forced.
+	counts := [?]int{0, 1, 2, 3, 7, 30, 120, 400, 1000, 3000}
+	rounds := [?]int{1, 3, 5, 5, 10, 20, 20, 12, 6, 3}
+	spreads := [?]f32{100, 400, 1400, 6000}
+	shares := [?]f32{0, 0.25, 1}
+	limits := [?]int{0, 1, 7, 194, 400}
+	compared, different, placed_total, dropped_total := 0, 0, 0, 0
+	for n, k in counts {
+		for round in 0 ..< rounds[k] {
+			candidates := random_label_candidates(
+				&rng,
+				n,
+				spreads[round % len(spreads)],
+				round % 2 == 1,
+				shares[(round / 2) % len(shares)],
+			)
+			for limit in limits {
+				want := place_labels_at_head(candidates, limit)
+				got := place_labels(candidates, limit)
+				compared += 1
+				placed_total += len(got)
+				dropped_total += min(n, limit) - len(got)
+				if !same_placed(got, want) {
+					different += 1
+					testing.expectf(
+						t,
+						false,
+						"%d candidates over %v, lattice %v, limit %d: %d names placed, %d at 6a361db",
+						n,
+						spreads[round % len(spreads)],
+						round % 2 == 1,
+						limit,
+						len(got),
+						len(want),
+					)
+				}
+				delete(want)
+				delete(got)
+			}
+			free_all(context.temp_allocator)
+		}
+	}
+	testing.expect_value(t, different, 0)
+	// The sets place names and leave names out, so that both the free places and the clashes are
+	// compared.
+	testing.expectf(
+		t,
+		compared == 425 && placed_total > 10000 && dropped_total > 3000,
+		"%d placings, %d names placed, %d left out",
+		compared,
+		placed_total,
+		dropped_total,
+	)
+}
+
+@(test)
+test_place_labels_places_names_with_numbers_that_are_not_finite_as_the_committed_code_did :: proc(
+	t: ^testing.T,
+) {
+	defer free_all(context.temp_allocator)
+	rng := Test_Rng {
+		state = 8_20261204,
+	}
+	compared := 0
+	for bad in ([?]f32{math.nan_f32(), math.inf_f32(1), math.inf_f32(-1)}) {
+		for place in 0 ..< 4 {
+			for round in 0 ..< 4 {
+				candidates := random_label_candidates(&rng, 60, 600, round % 2 == 1, 0.25)
+				rect := &candidates[rng_below(&rng, len(candidates))].rect
+				switch place {
+				case 0:
+					rect.x0 = bad
+				case 1:
+					rect.y0 = bad
+				case 2:
+					rect.x1 = bad
+				case 3:
+					rect.y1 = bad
+				}
+				for limit in ([?]int{1, 7, 400}) {
+					want := place_labels_at_head(candidates, limit)
+					got := place_labels(candidates, limit)
+					compared += 1
+					// A rectangle with a NaN in it differs from itself: the names are compared by box
+					// and by where the text goes.
+					if testing.expectf(
+						t,
+						len(want) == len(got),
+						"%v in place %d, limit %d: %d names placed, %d at 6a361db",
+						bad,
+						place,
+						limit,
+						len(got),
+						len(want),
+					) {
+						for entry, i in want {
+							testing.expectf(
+								t,
+								entry.box == got[i].box && entry.y == got[i].y,
+								"%v in place %d, limit %d, name %d: box %d at y %v, box %d at y %v at 6a361db",
+								bad,
+								place,
+								limit,
+								i,
+								got[i].box,
+								got[i].y,
+								entry.box,
+								entry.y,
+							)
+						}
+					}
+					delete(want)
+					delete(got)
+				}
+				free_all(context.temp_allocator)
+			}
+		}
+	}
+	testing.expect_value(t, compared, 144)
+}
+
+@(test)
+test_place_labels_places_what_the_grid_cannot_hold_as_the_committed_code_did :: proc(
+	t: ^testing.T,
+) {
+	defer free_all(context.temp_allocator)
+	// A rectangle that ends before it starts overlaps what covers its two ends, though it covers
+	// no cell of a grid when its ends lie in two cells: the large name is placed first, and neither
+	// of the other two is placed.
+	covered := [?]Label_Candidate {
+		label(0, 1, 1000, 0, 0, 100, 60),
+		{box = 1, tier = 1, size = 1, rect = {70, 10, 30, 50}, inside = true},
+		{box = 2, tier = 1, size = 1, rect = {40, 40, 60, 20}, inside = true},
+	}
+	placed := place_labels(covered[:], 10)
+	defer delete(placed)
+	at_head := place_labels_at_head(covered[:], 10)
+	defer delete(at_head)
+	testing.expect(t, same_placed(placed, at_head), "backwards rectangles")
+	testing.expectf(
+		t,
+		len(placed) == 1 && placed[0].box == 0,
+		"the names placed: %v",
+		placed_boxes(placed),
+	)
+
+	// The same on sets of candidates that a grid is not made for: one rectangle that is backwards,
+	// one far away, one far and wide, one wider than the float's range, and one with no area, which
+	// the grid does hold.
+	rng := Test_Rng {
+		state = 8_20261205,
+	}
+	for kind in 0 ..< 8 {
+		for round in 0 ..< 12 {
+			candidates := random_label_candidates(&rng, 80, 500, round % 2 == 1, 0.25)
+			victim := &candidates[rng_below(&rng, len(candidates))]
+			rect := &victim.rect
+			mx, my := 0.5 * (rect.x0 + rect.x1), 0.5 * (rect.y0 + rect.y1)
+			switch kind {
+			case 0:
+				rect.x0, rect.x1 = mx + 1, mx - 1
+			case 1:
+				rect.y0, rect.y1 = my + 1, my - 1
+			case 2:
+				rect.x0, rect.x1 = rect.x0 + 3e9, rect.x1 + 3e9
+			case 3:
+				rect.y0, rect.y1 = rect.y0 - 4e9, rect.y1 - 4e9
+			case 4:
+				rect.x0, rect.x1 = -1e7, 1e7
+			case 5:
+				rect.x0, rect.x1 = -3e38, 3e38
+			case 6:
+				rect.x1, rect.y1 = rect.x0, rect.y0
+			case 7:
+				rect.x0, rect.x1 = mx, mx
+			}
+			_, held := label_grid_make(candidates, context.temp_allocator)
+			testing.expectf(
+				t,
+				held == (kind >= 6),
+				"kind %d, round %d: a grid is made %v",
+				kind,
+				round,
+				held,
+			)
+			for limit in ([?]int{7, 400}) {
+				want := place_labels_at_head(candidates, limit)
+				got := place_labels(candidates, limit)
+				testing.expectf(
+					t,
+					same_placed(got, want),
+					"kind %d, round %d, limit %d: %d names placed, %d at 6a361db",
+					kind,
+					round,
+					limit,
+					len(got),
+					len(want),
+				)
+				delete(want)
+				delete(got)
+			}
+			free_all(context.temp_allocator)
+		}
+	}
+}
+
+// The boxes that were measured, for a test: how many names of each length were measured, and how
+// many in all. The width that a test's function returns differs from name to name, and the record is
+// the test's own, found through the context's user pointer, so that tests that run in parallel
+// share nothing.
+@(private = "file")
+Width_Counts :: struct {
+	by_length: [32]int,
+	total:     int,
+}
+
+@(private = "file")
+counting_width :: proc(text: string) -> f32 {
+	counts := (^Width_Counts)(context.user_ptr)
+	counts.by_length[min(len(text), len(counts.by_length) - 1)] += 1
+	counts.total += 1
+	return f32(len(text)) * 6
+}
+
+@(test)
+test_a_name_is_measured_once_for_each_box_and_its_width_is_kept :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	window := [2]f32{1280, 800}
+	top_down := projector_make(fitted_camera(.Top_Down, window, {GRAPH_YAW, GRAPH_PITCH}), window)
+	orbit := projector_make(fitted_camera(.Orbit, window, {GRAPH_YAW, GRAPH_PITCH}), window)
+	// Twelve boxes whose names have one letter more than the one before: large boxes that hold
+	// their names (0 to 5), small ones that hold none (6 to 9), a large one that the view hides (10),
+	// and a large one far off the screen (11).
+	boxes: [12]Draw_Box
+	texts: [12]string
+	for i in 0 ..< 12 {
+		low := [3]f32{20 + f32(i % 4) * 240, 0, 20 + f32(i / 4) * 300}
+		size := [3]f32{200, 0.2, 250}
+		switch i {
+		case 6, 7, 8, 9:
+			size = {3, 0.2, 3}
+		case 11:
+			low.x = 6000
+		}
+		boxes[i] = draw_box(low, low + size, 1, i32(i))
+		texts[i] = strings.repeat("n", i + 1, context.temp_allocator)
+	}
+	forced: [12]bool
+	visible: [12]bool
+	header: [12]bool
+	widths: [12]f32
+	for i in 0 ..< 12 {
+		visible[i] = i != 10
+		widths[i] = WIDTH_UNKNOWN
+	}
+	forced[9] = true
+
+	kept, reference: Width_Counts
+	for step in 0 ..< 7 {
+		projector := &top_down
+		switch step {
+		case 2:
+			forced[6], forced[7] = true, true // small boxes with a name above them
+		case 3:
+			visible[10] = true
+		case 4:
+			header[0], header[1] = true, true
+		case 5:
+			projector = &orbit
+		case 6:
+			forced[8], forced[11] = true, true // the second is off the screen all the same
+		}
+		context.user_ptr = &kept
+		with_widths := collect_label_candidates(
+			boxes[:],
+			texts[:],
+			forced[:],
+			projector,
+			counting_width,
+			header = header[:],
+			visible = visible[:],
+			widths = widths[:],
+			allocator = context.temp_allocator,
+		)
+		context.user_ptr = &reference
+		without := collect_label_candidates(
+			boxes[:],
+			texts[:],
+			forced[:],
+			projector,
+			counting_width,
+			header = header[:],
+			visible = visible[:],
+			allocator = context.temp_allocator,
+		)
+		testing.expectf(
+			t,
+			slice.equal(with_widths, without),
+			"step %d: the candidates with the kept widths differ from those without them",
+			step,
+		)
+		testing.expectf(t, len(without) >= 5, "step %d: %d candidates", step, len(without))
+	}
+
+	// Every name that a call without the widths measured was measured once with them, and no
+	// other was, and the width kept is the one that was returned.
+	known := 0
+	for i in 0 ..< 12 {
+		length := i + 1
+		reached := reference.by_length[length] > 0
+		testing.expectf(
+			t,
+			kept.by_length[length] == (1 if reached else 0),
+			"the name of box %d was measured %d times with the widths, and %d times in all without them",
+			i,
+			kept.by_length[length],
+			reference.by_length[length],
+		)
+		if reached {
+			known += 1
+			testing.expect_value(t, widths[i], f32(length) * 6)
+		} else {
+			testing.expect_value(t, widths[i], WIDTH_UNKNOWN)
+		}
+	}
+	testing.expectf(t, known >= 11, "%d of 12 names were measured", known)
+	testing.expect_value(t, kept.total, known)
+	testing.expectf(
+		t,
+		reference.total > 3 * kept.total,
+		"%d measurements without the widths, %d with them",
+		reference.total,
+		kept.total,
+	)
+
+	// Widths for the first boxes only: the others are measured as they were, and the first are not.
+	partial, partial_reference: Width_Counts
+	context.user_ptr = &partial
+	short := collect_label_candidates(
+		boxes[:],
+		texts[:],
+		forced[:],
+		&top_down,
+		counting_width,
+		header = header[:],
+		visible = visible[:],
+		widths = widths[:5],
+		allocator = context.temp_allocator,
+	)
+	context.user_ptr = &partial_reference
+	unkept := collect_label_candidates(
+		boxes[:],
+		texts[:],
+		forced[:],
+		&top_down,
+		counting_width,
+		header = header[:],
+		visible = visible[:],
+		allocator = context.temp_allocator,
+	)
+	testing.expect(
+		t,
+		slice.equal(short, unkept),
+		"the candidates with widths for the first boxes only",
+	)
+	for length in 1 ..< len(partial.by_length) {
+		want := 0 if length <= 5 else partial_reference.by_length[length]
+		testing.expectf(
+			t,
+			partial.by_length[length] == want,
+			"names of %d letters measured %d times, want %d",
+			length,
+			partial.by_length[length],
+			want,
+		)
+	}
+}
+
+// What view_draw_labels placed at 6a361db: every name measured in every frame, and the clash test
+// over every rectangle that is placed.
+@(private = "file")
+head_label_places :: proc(
+	e: ^Pointer_Env,
+	preset: Camera_Preset,
+	camera: rl.Camera3D,
+) -> []Placed_Label {
+	boxes := e.r.boxes[meaning_of(preset)]
+	has_selection := e.s.selection.kind != .None
+	forced := make([]bool, len(boxes), context.temp_allocator)
+	header := make([]bool, len(boxes), context.temp_allocator)
+	for box, i in boxes {
+		forced[i] = has_selection && box_role(&e.s, box) != .None
+		header[i] = box_shown(e.s.shown.visible, i) && e.s.expanded[i]
+	}
+	projector := projector_make(camera, e.window)
+	candidates := collect_label_candidates(
+		boxes,
+		e.r.texts,
+		forced,
+		&projector,
+		fixed_width,
+		header,
+		e.s.shown.visible,
+		allocator = context.temp_allocator,
+	)
+	return place_labels_at_head(candidates, MAX_LABELS, context.temp_allocator)
+}
+
+@(test)
+test_a_renderer_measures_each_name_once_and_places_the_names_that_the_committed_code_placed :: proc(
+	t: ^testing.T,
+) {
+	placed_total, known_total, frames := 0, 0, 0
+	for rel in FIXTURE_FILES {
+		e, ok := pointer_env_make(t, rel)
+		if !ok {
+			continue
+		}
+		defer pointer_env_destroy(e)
+		defer free_all(context.temp_allocator)
+		counts: Width_Counts
+		context.user_ptr = &counts
+		e.r.text_width = counting_width
+		if testing.expectf(
+			t,
+			len(e.r.widths) == len(e.r.boxes[.Flat]),
+			"%s: %d widths for %d boxes",
+			rel,
+			len(e.r.widths),
+			len(e.r.boxes[.Flat]),
+		) {
+			for width in e.r.widths {
+				testing.expect_value(t, width, WIDTH_UNKNOWN)
+			}
+		}
+		// The view at the start, with a group selected, with every box expanded, and with a
+		// declaration selected: the names that are forced and those in header bands change.
+		for step in 0 ..< 4 {
+			switch step {
+			case 1:
+				view.select_group(&e.s, 0)
+			case 2:
+				all := make([]bool, len(e.s.expanded), context.temp_allocator)
+				for &flag in all {
+					flag = true
+				}
+				view.set_expansion(&e.s, all)
+			case 3:
+				view.select_node(&e.s, i32(len(e.g.snap.nodes) - 1))
+			}
+			for preset in Camera_Preset {
+				camera := pointer_camera(e, preset)
+				got, _ := view_place_labels(&e.r, &e.s, preset, camera, e.window)
+				want := head_label_places(e, preset, camera)
+				testing.expectf(
+					t,
+					same_placed(got, want),
+					"%s, step %d, %v: %d names placed, %d at 6a361db",
+					rel,
+					step,
+					preset,
+					len(got),
+					len(want),
+				)
+				placed_total += len(got)
+				frames += 1
+				// The same frame again measures nothing, and places the same names.
+				measured := counts.total
+				again, _ := view_place_labels(&e.r, &e.s, preset, camera, e.window)
+				testing.expect_value(t, counts.total, measured)
+				testing.expect(t, same_placed(again, got), "the same frame places other names")
+			}
+		}
+		known := 0
+		for width in e.r.widths {
+			if width != WIDTH_UNKNOWN {
+				known += 1
+			}
+		}
+		testing.expectf(
+			t,
+			counts.total == known,
+			"%s: %d measurements for %d widths that are known",
+			rel,
+			counts.total,
+			known,
+		)
+		known_total += known
+	}
+	testing.expectf(
+		t,
+		frames > 0 && placed_total > 0 && known_total > 0,
+		"%d frames, %d names placed, %d widths known",
+		frames,
+		placed_total,
+		known_total,
+	)
+}

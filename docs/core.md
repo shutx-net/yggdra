@@ -327,7 +327,7 @@ The edges of the roles are highlighted: orange on the side of what the selection
 
 ### Labels
 
-- The name of a box that the view shows is drawn when it fits on the screen: the name of a package, a type, an interface, a function, or a method inside its face, and the name of a directory along its header band. A package, a type, or an interface that is expanded is named along its header band too, which its children leave free, as a directory is. Names inside faces are placed before the names of directories and of expanded boxes, and the larger box first. A name that would overlap one placed before it is left out, and at most 400 are drawn. A box that the view does not show has no name, even when it is selected.
+- The name of a box that the view shows is drawn when it fits on the screen: the name of a package, a type, an interface, a function, or a method inside its face, and the name of a directory along its header band. A package, a type, or an interface that is expanded is named along its header band too, which its children leave free, as a directory is. Names inside faces are placed before the names of directories and of expanded boxes, and the larger box first. A name that would overlap one placed before it is left out, and at most 400 are drawn. The width of a name is measured once for each box and kept, and the test for an overlap looks only at the names placed near the new one, through a grid, with the result of testing every name placed. A box that the view does not show has no name, even when it is selected.
 - The names of the selection and of the highlighted boxes are always drawn. A name that does not fit goes above the box.
 - Labels are a 2D overlay, so the name of a box hidden behind another is drawn over the box in front.
 
