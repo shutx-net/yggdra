@@ -3349,9 +3349,11 @@ test_load_file_reports_a_file_that_cannot_be_read :: proc(t: ^testing.T) {
 // The snapshots of two real projects.
 
 // The real snapshots are generated locally and not committed. With
-// YGGDRA_REAL_SNAPSHOTS set to a directory that holds them, this reads both
-// and requires each read to take under a second; without it the test says that
-// it is skipped.
+// YGGDRA_REAL_SNAPSHOTS set to a directory that holds them, this reads both,
+// pins their counts, and logs the time of each read; without it the test says
+// that it is skipped. The time is logged and not asserted: how long a read
+// takes is a measurement (initial-plan.md §9, Phase 4), and it depends on the
+// machine and on its load, so a bound would make a test fail for the load.
 @(test)
 test_read_real_snapshots :: proc(t: ^testing.T) {
 	dir, found := os.lookup_env("YGGDRA_REAL_SNAPSHOTS", context.allocator)
@@ -3396,13 +3398,6 @@ test_read_real_snapshots :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(s.nodes), real.nodes)
 		testing.expect_value(t, len(s.edges), real.edges)
 		testing.expect_value(t, len(s.diagnostics), real.diagnostics)
-		testing.expectf(
-			t,
-			elapsed < time.Second,
-			"%s: reading took %v, want under 1 s",
-			real.file,
-			elapsed,
-		)
 		expect_sorted(t, &s, real.file)
 	}
 }

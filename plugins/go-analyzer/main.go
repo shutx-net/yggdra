@@ -205,12 +205,13 @@ func analyze(ctx context.Context, cfg config) (graph, error) {
 		return graph{Diagnostics: []diagnostic{loadFailure(rw, err)}}, nil
 	}
 	all := allPackages(roots)
-	nodePkgs := nodePackages(all)
+	s := scope{modulePath: cfg.modulePath, root: cfg.root}
+	nodePkgs := nodePackages(s, all)
 	g, err := extract(rw, cfg.modulePath, nodePkgs)
 	if err != nil {
 		return graph{}, err
 	}
-	g.Diagnostics = diagnostics(rw, all, nodePkgs)
+	g.Diagnostics = diagnostics(rw, s, newIgnoreRules(readIgnore(cfg.root)), all)
 	return g, nil
 }
 

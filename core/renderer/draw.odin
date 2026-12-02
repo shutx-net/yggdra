@@ -7,6 +7,7 @@ import "core:math"
 import "core:mem"
 import "core:slice"
 import "core:strings"
+import "core:time"
 import rl "vendor:raylib"
 
 // What a box is, for its color and its name in the status bar.
@@ -209,8 +210,16 @@ Placed_Label :: struct {
 // font, and a test measures with a fixed width, so that it needs no window.
 Text_Width :: #type proc(text: string) -> f32
 
+// The width of a name that was not measured yet, in the widths that a renderer keeps.
+WIDTH_UNKNOWN :: f32(-1)
+
 // The labels that the boxes can have in this view: for each box whose name fits on the screen, or
 // whose name is forced, where it goes and how early it should be placed.
+//
+// widths holds one width for each box, which is WIDTH_UNKNOWN until the name is measured: the width
+// of a name depends on the name alone, so it is measured with text_width the first time the box is
+// a candidate, put in widths, and read from there after. A box that widths has no place for, and
+// every box when widths is nil, is measured each time.
 collect_label_candidates :: proc(
 	boxes: []Draw_Box,
 	texts: []string,
@@ -219,6 +228,7 @@ collect_label_candidates :: proc(
 	text_width: Text_Width,
 	header: []bool = nil,
 	visible: []bool = nil,
+	widths: []f32 = nil,
 	allocator := context.allocator,
 ) -> []Label_Candidate {
 	list := make([dynamic]Label_Candidate, context.temp_allocator)
@@ -280,7 +290,15 @@ collect_label_candidates :: proc(
 			continue
 		}
 
-		width := text_width(texts[i])
+		width: f32
+		if i < len(widths) {
+			if widths[i] == WIDTH_UNKNOWN {
+				widths[i] = text_width(texts[i])
+			}
+			width = widths[i]
+		} else {
+			width = text_width(texts[i])
+		}
 		fits: bool
 		size: f32 // For the order: the more of the screen a box covers, the sooner it is named
 		x, y: f32 // Where the text starts
@@ -347,6 +365,10 @@ collect_label_candidates :: proc(
 // size first, and the box as the tie-break, and no label whose rectangle overlaps one that was
 // chosen before. A forced label that overlaps is moved up or down by a line at a time, up to three
 // lines, to a place that is free. At most max_count labels are chosen.
+//
+// The test for an overlap looks at the rectangles that are placed through a grid (label_grid.odin),
+// which finds the same overlaps as a test over every rectangle, in the cells that the new rectangle
+// touches. When a grid cannot be made for the candidates, the test looks at every rectangle.
 place_labels :: proc(
 	candidates: []Label_Candidate,
 	max_count: int,
@@ -369,6 +391,7 @@ place_labels :: proc(
 	})
 
 	placed := make([dynamic]Placed_Label, 0, min(len(order), max_count), context.temp_allocator)
+	grid, use_grid := label_grid_make(order, context.temp_allocator)
 	for candidate in order {
 		if len(placed) >= max_count {
 			break
@@ -383,13 +406,17 @@ place_labels :: proc(
 			rect.y0 += shift
 			rect.y1 += shift
 			clash := false
-			for other in placed {
-				if rect.x0 < other.rect.x1 &&
-				   other.rect.x0 < rect.x1 &&
-				   rect.y0 < other.rect.y1 &&
-				   other.rect.y0 < rect.y1 {
-					clash = true
-					break
+			if use_grid {
+				clash = label_grid_clash(&grid, rect)
+			} else {
+				for other in placed {
+					if rect.x0 < other.rect.x1 &&
+					   other.rect.x0 < rect.x1 &&
+					   rect.y0 < other.rect.y1 &&
+					   other.rect.y0 < rect.y1 {
+						clash = true
+						break
+					}
 				}
 			}
 			if clash {
@@ -406,6 +433,9 @@ place_labels :: proc(
 					forced = candidate.forced,
 				},
 			)
+			if use_grid {
+				label_grid_insert(&grid, rect)
+			}
 			break
 		}
 	}
@@ -487,8 +517,10 @@ box_line_color :: proc(fill: rl.Color, role: view.Role) -> rl.Color {
 }
 
 // ---------------------------------------------------------------------------
-// Drawing. Nothing below is covered by a unit test: it needs a window, and the scripted runs of
-// the viewer (`yggdra view --script`) check it. It only applies what the procedures above decide.
+// Drawing. Nothing below is covered by a unit test but view_place_labels: the rest needs a window,
+// and the scripted runs of the viewer (`yggdra view --script`) check it. It only applies what the
+// procedures above decide, and what the tests cover of it (the vertices, the data of the vertex
+// array, the segments of the lines, and the keys of both caches) is in faces.odin and lines.odin.
 
 // A line of a frame: an aggregate of the shown kind that joins two boxes that are drawn.
 Line :: struct {
@@ -507,21 +539,35 @@ Frame_Record :: struct {
 	drawn_lines:   [view.Edge_Kind][graph.Call_Class]int, // the lines by the kind of their aggregate and its class
 	drawn_markers: int, // the crosses of unresolved calls
 	markers:       [dynamic]i32, // the boxes that a cross was drawn on
-	fill:          []rl.Color, // per box: the color of its solid, set for the boxes that were drawn
+	fill:          []rl.Color, // per box: the color of its solid, set for the shown boxes when the faces are made
 	labels:        [dynamic]Placed_Label, // the names that were drawn
+	// Where view_draw spent its time in the last frame, for the bench of the scripted runs: the faces
+	// (made again when the view or the meaning changed, and drawn) and the outlines of the boxes, and
+	// the rest of it (the lines, the dashes, the crosses, and the outline of the hovered box). Set
+	// every frame, and read by no check.
+	boxes_time:    time.Duration,
+	lines_time:    time.Duration,
 }
 
-// The boxes of the layouts in both meanings, the hovered box, and what the last frame drew. The
-// graph and the layouts' boxes live as long as it does.
+// The boxes of the layouts in both meanings, the hovered box, what the last frame drew, and what the
+// frames keep for the next: the vertex array of the faces and the segments of the lines, each made
+// for a state of the view and a meaning of the layout and made again when either changes, and the
+// width of the name of each box, measured once. The graph
+// and the layouts' boxes live as long as it does. The vertex array is made on the GPU by the first
+// frame that draws a box, never by renderer_make, so a renderer needs no window until then, and
+// renderer_destroy gives it back, which needs the window to be open still.
 Renderer :: struct {
 	g:          ^graph.Graph,
 	boxes:      [layout.Meaning][]Draw_Box, // the same boxes in both meanings, at other heights
 	extents:    [layout.Meaning]Bounds, // the whole layout in each meaning
 	order:      []i32, // the boxes, the deepest first: a box comes after the boxes inside it
 	texts:      []string, // per box
+	widths:     []f32, // per box: the width of its name, or WIDTH_UNKNOWN until it is measured
 	text_width: Text_Width,
 	hovered:    i32, // a box, or -1
 	frame:      Frame_Record,
+	faces:      Faces_Cache, // the faces of the shown boxes, on the GPU
+	lines:      Lines_Cache, // the lines, the dashes, and the crosses of the view's state
 	allocator:  mem.Allocator,
 }
 
@@ -563,24 +609,34 @@ renderer_make :: proc(
 
 	boxes := r.boxes[.Flat]
 	r.texts = make([]string, len(boxes), allocator)
+	r.widths = make([]f32, len(boxes), allocator)
 	for box, i in boxes {
 		r.texts[i] = box_text(g, box)
+		r.widths[i] = WIDTH_UNKNOWN
 	}
 	r.frame.fill = make([]rl.Color, len(boxes), allocator)
 	r.frame.labels.allocator = allocator
 	r.frame.markers.allocator = allocator
+	r.lines.segments.allocator = allocator
+	r.lines.markers.allocator = allocator
 	return
 }
 
+// Frees the renderer, and gives back the vertex array of the faces if a frame made one: call it
+// before the window closes.
 renderer_destroy :: proc(r: ^Renderer) {
 	for meaning in layout.Meaning {
 		delete(r.boxes[meaning], r.allocator)
 	}
 	delete(r.order, r.allocator)
 	delete(r.texts, r.allocator)
+	delete(r.widths, r.allocator)
 	delete(r.frame.fill, r.allocator)
 	delete(r.frame.labels)
 	delete(r.frame.markers)
+	faces_release(&r.faces)
+	delete(r.lines.segments)
+	delete(r.lines.markers)
 	r^ = {}
 }
 
@@ -637,74 +693,37 @@ box_role :: proc(s: ^view.State, box: Draw_Box) -> view.Role {
 }
 
 // Draws the boxes that the view shows, their outlines, the lines of the aggregates, and the crosses
-// of unresolved calls. Call it between BeginMode3D and EndMode3D. It draws in passes (all the solid
-// boxes, then all the outlines, then the lines), because rlgl ends a draw call at every change of
-// the primitive.
+// of unresolved calls. Call it between BeginMode3D and EndMode3D. It draws in passes (all the faces,
+// then all the outlines, then the lines, then the outline of the hovered box), because rlgl ends a
+// draw call at every change of the primitive, and in that order, which the depth test of equal
+// depths makes part of the picture.
+//
+// The faces come from a vertex array and the lines from a cache of segments, each made for a state
+// of the view and a meaning of the layout and kept while neither changes (faces.odin, lines.odin).
+// The outlines go into the batch every frame. The frame record is set in every frame, from the
+// caches too. The time of the faces (making them again when needed, and drawing) and of the
+// outlines is `boxes_time`, and that of the rest is `lines_time`.
 view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 	meaning := meaning_of(preset)
 	boxes := r.boxes[meaning]
-	has_selection := s.selection.kind != .None
 	r.frame.meaning = meaning
-	r.frame.drawn_boxes = 0
-	r.frame.drawn_edges = 0
-	r.frame.drawn_lines = {}
-	r.frame.drawn_markers = 0
-	clear(&r.frame.markers)
-	for box, i in boxes {
-		if !box_shown(s.shown.visible, i) {
-			continue
-		}
-		fill := box_fill_color(box.class, box_role(s, box), has_selection)
-		r.frame.fill[i] = fill
-		rl.DrawCubeV(box.center, box.size, fill)
-		r.frame.drawn_boxes += 1
-	}
-	for box, i in boxes {
-		if !box_shown(s.shown.visible, i) {
-			continue
-		}
-		rl.DrawCubeWiresV(box.center, box.size, box_line_color(r.frame.fill[i], box_role(s, box)))
-	}
+	boxes_start := time.tick_now()
+	faces_update(r, s, meaning)
+	faces_draw_boxes(r, s, boxes)
+	outlines_draw(r, s, boxes)
+	lines_start := time.tick_now()
+	r.frame.boxes_time = time.tick_diff(boxes_start, lines_start)
 
-	// The lines that are not highlighted come first, so that the highlighted ones lie over them. A
-	// line of the concrete calls and of the imports is solid. A line of the calls of a method of an
-	// interface is dashed and moved sideways, so that it never lies on a solid line between the
-	// same two boxes.
-	anchors := anchor_points(r, s, meaning, context.temp_allocator)
-	for line in collect_lines(r, s, context.temp_allocator) {
-		color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
-		if line.highlighted {
-			color = edge_highlight_color(s, int(line.aggregate))
-		}
-		from, to := anchors[line.from], anchors[line.to]
-		if line.class == .Interface {
-			from, to = shifted_line(from, to, SHIFT_AMOUNT)
-			for dash in dash_segments(from, to, context.temp_allocator) {
-				rl.DrawLine3D(dash.from, dash.to, color)
-			}
-		} else {
-			rl.DrawLine3D(from, to, color)
-		}
-		r.frame.drawn_edges += 1
-		r.frame.drawn_lines[s.edge_kind][line.class] += 1
-	}
-	// The crosses of unresolved calls lie on the tops of the boxes that make them.
-	for marker in collect_markers(r, s, context.temp_allocator) {
-		box := boxes[marker.box]
-		center := marker_point(box, anchors[marker.box].y)
-		for segment in marker_lines(center, marker_half(box)) {
-			for stroke in ([?]f32{-MARKER_STROKE, 0, MARKER_STROKE}) {
-				offset := [3]f32{stroke, 0, 0}
-				rl.DrawLine3D(segment.from + offset, segment.to + offset, COLOR_UNRESOLVED_MARK)
-			}
-		}
-		append(&r.frame.markers, marker.box)
-		r.frame.drawn_markers += 1
-	}
+	// The lines that are not highlighted come first, so that the highlighted ones lie over them,
+	// then the crosses of the unresolved calls.
+	lines_cache_update(r, s, meaning)
+	lines_record(r)
+	lines_emit(&r.lines)
 	if r.hovered >= 0 && int(r.hovered) < len(boxes) {
 		box := boxes[r.hovered]
 		rl.DrawCubeWiresV(box.center, box.size + HOVER_MARGIN, COLOR_HOVER)
 	}
+	r.frame.lines_time = time.tick_since(lines_start)
 }
 
 // The width of a name in raylib's default font. It needs a window.
@@ -714,21 +733,24 @@ measure_text_width :: proc(text: string) -> f32 {
 	)
 }
 
-// Draws the names of the boxes that are large enough on the screen to hold them, and always those
-// of the selection and of the highlighted boxes. Call it after EndMode3D with the camera that
-// drew the boxes.
-view_draw_labels :: proc(
+// The names that a frame draws and where each goes, in the order they were placed, and one flag for
+// each box that says whether its name goes in its header band, which the colors of the names need.
+// The width of each name is measured the first time that the name is a candidate and kept in the
+// renderer. Both results are in the temporary allocator. It needs no window.
+view_place_labels :: proc(
 	r: ^Renderer,
 	s: ^view.State,
 	preset: Camera_Preset,
 	camera: rl.Camera3D,
 	window: [2]f32,
+) -> (
+	placed: []Placed_Label,
+	header: []bool,
 ) {
-	meaning := meaning_of(preset)
-	boxes := r.boxes[meaning]
+	boxes := r.boxes[meaning_of(preset)]
 	has_selection := s.selection.kind != .None
 	forced := make([]bool, len(boxes), context.temp_allocator)
-	header := make([]bool, len(boxes), context.temp_allocator)
+	header = make([]bool, len(boxes), context.temp_allocator)
 	for box, i in boxes {
 		forced[i] = has_selection && box_role(s, box) != .None
 		// A container that is expanded holds its children inside it: its name goes in its header band.
@@ -743,9 +765,25 @@ view_draw_labels :: proc(
 		r.text_width,
 		header,
 		s.shown.visible,
+		r.widths,
 		context.temp_allocator,
 	)
-	placed := place_labels(candidates, MAX_LABELS, context.temp_allocator)
+	return place_labels(candidates, MAX_LABELS, context.temp_allocator), header
+}
+
+// Draws the names of the boxes that are large enough on the screen to hold them, and always those
+// of the selection and of the highlighted boxes. Call it after EndMode3D with the camera that
+// drew the boxes.
+view_draw_labels :: proc(
+	r: ^Renderer,
+	s: ^view.State,
+	preset: Camera_Preset,
+	camera: rl.Camera3D,
+	window: [2]f32,
+) {
+	boxes := r.boxes[meaning_of(preset)]
+	has_selection := s.selection.kind != .None
+	placed, header := view_place_labels(r, s, preset, camera, window)
 	clear(&r.frame.labels)
 	for label in placed {
 		append(&r.frame.labels, label)

@@ -53,6 +53,7 @@ go test -run TestGolden -update .  # rewrites the golden snapshots
 ```
 
 - `go test` builds no analyzer binary. The tests run the real `go` command on the fixture modules and on temporary modules, and they need no network and nothing outside the dev shell and the repository. The golden tests fix `-goos` and `-goarch`, so they pass on any host.
+- `TestStandardLibrary` analyzes the whole standard library, `$(go env GOROOT)/src`, in the test process. It takes about 3 s and 800 MiB of memory, with an empty build cache too, and it is the heaviest test of the module ([go-analyzer.md](go-analyzer.md#tests)).
 - The test cache does not see `fixtures/`, which lies outside the analyzer's module. After changing anything there, run `go test -count=1 ./...`.
 - Golden snapshots are never edited by hand, and each change made by `-update` is reviewed against [go-analyzer.md](go-analyzer.md#tests). Every golden snapshot records the full version of the `go` command as `go_version`, so a change of the pinned Go version (see Tool Versions) changes all of them. Regenerate them in the same change.
 - The analyzer's own dependencies, `golang.org/x/mod` and `golang.org/x/tools`, resolve from the module cache. The first build or test on a machine that lacks them fetches them from the module proxy, and nothing else in these commands uses the network. `go mod tidy -diff` checks `go.mod` and `go.sum`. Tidy also loads the tests of dependencies, so `go.sum` lists `github.com/google/go-cmp`, which only the tests of `golang.org/x/tools` import. With `GOPROXY=off`, the check works only when the module cache holds that module.
@@ -157,6 +158,14 @@ bin/yggdra help                                                           # the 
 - `<dir>` is a directory inside a Go module. Everything after `--` goes to the Go analyzer unchanged ([go-analyzer.md](go-analyzer.md#command-line)). The commands above fix the platform, so that the snapshot does not depend on the machine.
 - The snapshots in `fixtures/snapshots/golden` are in the repository, so `bin/yggdra view fixtures/snapshots/golden/basic.jsonl` runs on any checkout. `fixtures/snapshots/valid/all-features.jsonl` has error diagnostics and shows as `incomplete`.
 - The two real modules of [initial-plan.md §9](initial-plan.md#9-implementation-sequence) are in the module cache, in `$(go env GOMODCACHE)/golang.org/x/tools@v0.52.0` and `$(go env GOMODCACHE)/modernc.org/sqlite@v1.61.1`. `scan` of each gives that snapshot byte for byte. The analysis of x/tools takes about a second and that of sqlite about two and a half, and it uses no network.
+- The Go distribution's own two modules are real modules too, and the pinned Go always has them, so they need no module cache and no network: `$(go env GOROOT)/src` is the module `std` and `$(go env GOROOT)/src/cmd` is the module `cmd`. They are the largest graphs that an offline checkout can analyze ([go-analyzer.md](go-analyzer.md#packages), "The Go distribution"):
+
+  ```bash
+  bin/yggdra scan "$(go env GOROOT)/src" --output <file>.jsonl -- -goos linux -goarch amd64       # std
+  bin/yggdra scan "$(go env GOROOT)/src/cmd" --output <file>.jsonl -- -goos linux -goarch amd64   # cmd
+  ```
+
+  With Go 1.27.3 for linux/amd64, `std` has 24,264 nodes and takes about 2 s and 660 MiB of memory at its peak, and `cmd` has 19,981 nodes and takes about 4 s and 1.6 GiB. The snapshots follow the Go release that the flake pins, so their numbers change with it. Write them outside the repository: they are 17 and 30 MiB.
 - Without `--frames` and `--script`, the window runs until you close it with its close button, and vsync limits it to 60 frames per second. Escape does not close it. GLFW chooses between Wayland and X11 ([raylib Under Nix](#raylib-under-nix)).
 
 ### Scripted Runs
@@ -166,16 +175,19 @@ timeout 180 bin/yggdra view fixtures/snapshots/golden/basic.jsonl --script panel
 timeout 180 bin/yggdra view fixtures/snapshots/golden/calls.jsonl --script calls --out-dir <dir>   # declarations, calls, and expanding and collapsing; needs calls edges
 timeout 180 bin/yggdra open <dir> --script tour --out-dir <dir> -- -goos linux -goarch amd64
 timeout 180 bin/yggdra open <dir> --script calls --out-dir <dir> -- -goos linux -goarch amd64   # the same on a real module, from the analyzer's output
+timeout 1200 bin/yggdra view <file>.jsonl --script bench --out-dir <dir> --max-seconds 900        # frame times by section; needs calls edges, takes seconds on a fixture and longer on a real snapshot
+timeout 1200 bin/yggdra open <dir> --script bench --out-dir <dir> --max-seconds 900 -- -goos linux -goarch amd64   # the same, from the analyzer's output
 unshare -rn timeout 180 bin/yggdra view <file>.jsonl --script smoke --out-dir <dir>               # in a network namespace, where only a loopback device exists
 timeout 180 bin/yggdra open <dir> --frames 60 --screenshot <file>.png -- -goos linux -goarch amd64   # draws 60 frames and writes the last one
 timeout 180 bin/yggdra open <dir> --frames 300 --view 3d -- -goos linux -goarch amd64              # the frame time of the 3D view
 env XDG_SESSION_TYPE=x11 timeout 180 bin/yggdra view <file>.jsonl --script tour --out-dir <dir>   # on X11
 ```
 
-- The flags, the scripts, and what each checks are in [core.md](core.md#scripted-runs). `pick` and `tour` need an imports edge between two module packages, and `calls` needs a declaration of the module that makes a calls edge, as `fixtures/snapshots/golden/calls.jsonl` and the real snapshots have.
+- The flags, the scripts, and what each checks are in [core.md](core.md#scripted-runs). `pick` and `tour` need an imports edge between two module packages, and `calls` and `bench` need a declaration of the module that makes a calls edge, as `fixtures/snapshots/golden/calls.jsonl` and the real snapshots have.
+- `bench` prints `yggdra: bench ...` lines on stderr, ahead of the usual last line: `layout` (2), `action` (18), `state` (15), and `search` (5), each as [core.md](core.md#scripted-runs) says, and writes the screenshots `bench-<nn>-<state>-<2d|3d>.png`. Their numbers (frame times by part of the frame, the times of the changes and of the search, and of the layout) are evidence that depends on the machine and on its load, taken by the one run that you made: they are not checks, no test compares them with a bound, and a run made while the machine is busy shows it. Read `boxes`, `lines`, and `labels` of a state line by position: the first is how many the last frame drew, the second the time of that part. It draws about a thousand frames (1,040 on the calls fixture, 1,034 on x/tools, and 1,046 on the Go distribution's `std`), and the states with every box expanded are the slowest of them, so a real snapshot takes longer than a fixture, and a slow or a busy machine takes longer again: the commands give it `--max-seconds 900` under `timeout 1200`, and the default of 60 seconds is for the other scripts.
 - `unshare -rn` runs a command in a network namespace that holds a loopback device only. `view` opens its window there too, because the sockets of the Wayland compositor and of XWayland are files, which a network namespace does not hide, so it shows that viewing a snapshot needs no network. `scan` of a real module runs inside it as well and writes the same file, because the analyzer uses no network (the module cache has to hold every dependency).
 - `--frames` and `--script` runs ignore the keyboard and the mouse, use a fixed frame time, and do not ask for vsync. They open a window on the desktop for a few seconds. Wrap every such run in `timeout`.
-- Save the standard output and the standard error of a run together (`> <name>.log 2>&1`), because raylib logs to standard output. A run that opened a window ends with `yggdra: frames=<n> mean_frame_ms=<x>`. `grep -h -E 'WARNING|ERROR' <name>.log` finds nothing on X11, and on Wayland only the lines of GLFW error 65548 ([raylib Under Nix](#raylib-under-nix)).
+- Save the standard output and the standard error of a run together (`> <name>.log 2>&1`), because raylib logs to standard output. A run that opened a window ends with `yggdra: frames=<n> mean_frame_ms=<x>`. `grep -h -E 'WARNING|ERROR' <name>.log` finds nothing on X11, and on Wayland only the lines of GLFW error 65548 ([raylib Under Nix](#raylib-under-nix)). A run whose GPU gives no vertex array for the faces of the boxes logs the `WARNING` line `the faces cannot be kept on the GPU, and are drawn one by one` on either platform, each time it makes the faces again, which is when the view state, the meaning, or the number of shown boxes changes (the key that [core.md](core.md#views) gives), not once, and it draws the same picture more slowly.
 - Read the screenshots. A script's checks say that the program did what it should, and only the screenshot shows what a user sees.
 
 ### Dear ImGui

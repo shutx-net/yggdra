@@ -3232,3 +3232,402 @@ test_the_roles_and_flags_over_the_aggregates_agree_with_a_walk_of_their_own_ever
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4 (validation on real projects): the whole expansion at once.
+
+// One flag for each box of a graph, every one set to `value`, in the temporary allocator.
+@(private = "file")
+flags_of :: proc(g: ^graph.Graph, value: bool) -> []bool {
+	flags := make([]bool, graph.box_count(g), context.temp_allocator)
+	slice.fill(flags, value)
+	return flags
+}
+
+@(test)
+test_set_expansion_with_every_flag_shows_every_box_and_the_aggregates_are_the_edges :: proc(
+	t: ^testing.T,
+) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		s := make_state(&g)
+		defer destroy_state(&s)
+		defer free_all(context.temp_allocator)
+
+		testing.expectf(
+			t,
+			set_expansion(&s, flags_of(&g, true)),
+			"%s: the full expansion changes the start",
+			rel,
+		)
+		// Every box is visible, and the flag of a box is true exactly when the box can expand: a
+		// declaration without methods and a method cannot.
+		for box in 0 ..< graph.box_count(&g) {
+			testing.expectf(
+				t,
+				box_visible(&s, i32(box)),
+				"%s: %s is hidden in the full expansion",
+				rel,
+				box_name(&g, i32(box)),
+			)
+			testing.expectf(
+				t,
+				s.expanded[box] == graph.can_expand(&g, i32(box)),
+				"%s: the flag of %s is %v, but can_expand says %v",
+				rel,
+				box_name(&g, i32(box)),
+				s.expanded[box],
+				graph.can_expand(&g, i32(box)),
+			)
+			testing.expectf(
+				t,
+				s.shown.rep[box] == i32(box),
+				"%s: %s is shown as the box %d",
+				rel,
+				box_name(&g, i32(box)),
+				s.shown.rep[box],
+			)
+		}
+
+		// With every box visible, each edge of a kind is an aggregate of its own, between the boxes
+		// of its two ends.
+		for kind in Edge_Kind {
+			set_edge_kind(&s, kind)
+			testing.expect_value(t, len(s.aggregates), g.counts.edges[kind])
+			held := make([]int, len(g.snap.edges), context.temp_allocator)
+			for a in s.aggregates {
+				testing.expect_value(t, a.kind, kind)
+				if !testing.expectf(
+					t,
+					len(a.edges) == 1,
+					"%s, %v: the aggregate from %s to %d holds %d edges",
+					rel,
+					kind,
+					box_name(&g, a.source),
+					a.target,
+					len(a.edges),
+				) {
+					continue
+				}
+				edge := g.snap.edges[a.edges[0]]
+				held[a.edges[0]] += 1
+				testing.expect_value(t, a.source, graph.box_of_node(&g, edge.source))
+				want_target := i32(-1)
+				if edge.target >= 0 {
+					want_target = graph.box_of_node(&g, edge.target)
+				}
+				testing.expect_value(t, a.target, want_target)
+				testing.expect_value(t, a.sites, len(edge.sites))
+			}
+			for edge, i in g.snap.edges {
+				testing.expectf(
+					t,
+					held[i] == (1 if edge.kind == kind else 0),
+					"%s, %v: the edge %d is held by %d aggregates",
+					rel,
+					kind,
+					i,
+					held[i],
+				)
+			}
+		}
+	}
+}
+
+@(test)
+test_set_expansion_with_a_type_collapsed_joins_the_calls_to_its_methods :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	set_edge_kind(&s, .Calls)
+
+	// ConcreteCalls calls three methods of T: Pointer, ThroughAlias, and Value.
+	source := box_of_id(t, &g, "go:example.com/calls#ConcreteCalls")
+	type_box := box_of_id(t, &g, "go:example.com/calls#T")
+	methods := [?]i32 {
+		box_of_id(t, &g, "go:example.com/calls#T.Pointer"),
+		box_of_id(t, &g, "go:example.com/calls#T.ThroughAlias"),
+		box_of_id(t, &g, "go:example.com/calls#T.Value"),
+	}
+	calls_from_source :: proc(s: ^State, source: i32) -> []graph.Aggregate {
+		list := make([dynamic]graph.Aggregate, context.temp_allocator)
+		for a in s.aggregates {
+			if a.source == source && a.target >= 0 {
+				append(&list, a)
+			}
+		}
+		return list[:]
+	}
+
+	// In the full expansion the methods are boxes, and each call is an aggregate of its own.
+	full := flags_of(&g, true)
+	testing.expect(t, set_expansion(&s, full), "the full expansion changes the start")
+	split := calls_from_source(&s, source)
+	for method in methods {
+		count := 0
+		for a in split {
+			if a.target == method {
+				count += 1
+				testing.expect_value(t, len(a.edges), 1)
+			}
+		}
+		testing.expectf(
+			t,
+			count == 1,
+			"%s: %d aggregates to it, want 1",
+			box_name(&g, method),
+			count,
+		)
+	}
+	for a in split {
+		testing.expectf(
+			t,
+			a.target != type_box,
+			"an aggregate ends at T while its methods are boxes",
+		)
+	}
+
+	// With T collapsed in an otherwise full expansion, the three calls are one aggregate to T.
+	collapsed := slice.clone(full, context.temp_allocator)
+	collapsed[type_box] = false
+	testing.expect(t, set_expansion(&s, collapsed), "collapsing T changes the expansion")
+	testing.expect(t, !box_visible(&s, methods[0]), "the methods of T are hidden")
+	joined := calls_from_source(&s, source)
+	found := false
+	for a in joined {
+		for method in methods {
+			testing.expectf(t, a.target != method, "an aggregate still ends at a hidden method")
+		}
+		if a.target == type_box {
+			testing.expectf(t, !found, "two aggregates from ConcreteCalls to T")
+			found = true
+			testing.expect_value(t, len(a.edges), 3)
+			sites := 0
+			for edge in a.edges {
+				sites += len(g.snap.edges[edge].sites)
+			}
+			testing.expect_value(t, a.sites, sites)
+			testing.expect_value(t, a.class, graph.Call_Class.Concrete)
+		}
+	}
+	testing.expect(t, found, "no aggregate joins the calls to the methods of T")
+	testing.expect_value(t, len(joined), len(split) - 2)
+
+	// The full expansion again splits them.
+	testing.expect(t, set_expansion(&s, full), "the full expansion again changes it")
+	again := calls_from_source(&s, source)
+	testing.expect_value(t, len(again), len(split))
+	for a in again {
+		testing.expectf(t, a.target != type_box, "T is a target while it is expanded")
+		testing.expect_value(t, len(a.edges), 1)
+	}
+}
+
+@(test)
+test_the_flags_of_a_state_give_back_its_shown_boxes_and_aggregates :: proc(t: ^testing.T) {
+	for rel in FIXTURE_FILES {
+		g, ok := load_fixture(t, rel)
+		if !ok {
+			continue
+		}
+		defer graph.destroy(&g)
+		defer free_all(context.temp_allocator)
+
+		// A state whose expansion was made one box at a time: every package and type that holds
+		// something is open, and the first directory is closed.
+		reference := make_state(&g)
+		defer destroy_state(&reference)
+		for box in len(g.groups) ..< graph.box_count(&g) {
+			set_expanded(&reference, i32(box), true)
+		}
+		set_expanded(&reference, 0, false)
+
+		for kind in Edge_Kind {
+			set_edge_kind(&reference, kind)
+			for start in 0 ..< 2 {
+				// From the start, and from the full expansion.
+				s := make_state(&g)
+				defer destroy_state(&s)
+				set_edge_kind(&s, kind)
+				if start == 1 {
+					set_expansion(&s, flags_of(&g, true))
+				}
+				what := fmt.tprintf("%s, %v, from %d", rel, kind, start)
+				testing.expectf(
+					t,
+					set_expansion(&s, reference.expanded),
+					"%s: the flags changed nothing",
+					what,
+				)
+				testing.expectf(
+					t,
+					slice.equal(s.expanded, reference.expanded),
+					"%s: the flags are not the reference's",
+					what,
+				)
+				testing.expectf(
+					t,
+					slice.equal(s.shown.visible, reference.shown.visible),
+					"%s: the visible boxes differ",
+					what,
+				)
+				testing.expectf(
+					t,
+					slice.equal(s.shown.rep, reference.shown.rep),
+					"%s: the representatives differ",
+					what,
+				)
+				expect_lines(t, aggregate_lines(&s), aggregate_lines(&reference), what)
+				// The flags of a state that is already there change nothing.
+				testing.expectf(
+					t,
+					!set_expansion(&s, reference.expanded),
+					"%s: the same flags changed it",
+					what,
+				)
+			}
+		}
+
+		// The flags of make_state give its own boxes and aggregates back.
+		start_state := make_state(&g)
+		defer destroy_state(&start_state)
+		round := make_state(&g)
+		defer destroy_state(&round)
+		set_expansion(&round, flags_of(&g, true))
+		testing.expect(
+			t,
+			set_expansion(&round, start_state.expanded),
+			"the start's flags change it",
+		)
+		testing.expect(t, slice.equal(round.shown.visible, start_state.shown.visible), rel)
+		testing.expect(t, slice.equal(round.shown.rep, start_state.shown.rep), rel)
+		expect_lines(t, aggregate_lines(&round), aggregate_lines(&start_state), rel)
+	}
+}
+
+@(test)
+test_a_call_of_set_expansion_is_one_step_of_the_structure_version :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	start := slice.clone(s.expanded, context.temp_allocator)
+	full := flags_of(&g, true)
+
+	steps, version := s.structure_version, s.version
+	testing.expect(t, set_expansion(&s, full), "the full expansion changes the start")
+	testing.expect_value(t, s.structure_version, steps + 1)
+	testing.expect_value(t, s.version, version + 1)
+
+	// The same flags again change nothing, and count nothing, as set_expanded does for a box
+	// that is as asked.
+	testing.expect(t, !set_expansion(&s, full), "the same flags changed it")
+	testing.expect_value(t, s.structure_version, steps + 1)
+	testing.expect_value(t, s.version, version + 1)
+
+	testing.expect(t, set_expansion(&s, start), "the start's flags change it")
+	testing.expect_value(t, s.structure_version, steps + 2)
+	testing.expect_value(t, s.version, version + 2)
+
+	// One box at a time takes a step for each box that changes. Expanding every package and type
+	// that holds something is more than one.
+	changing := 0
+	for box in 0 ..< graph.box_count(&g) {
+		if graph.can_expand(&g, i32(box)) && !s.expanded[box] {
+			changing += 1
+		}
+	}
+	testing.expect(t, changing > 1, "the fixture has more than one box to expand")
+	before := s.structure_version
+	for box in 0 ..< graph.box_count(&g) {
+		set_expanded(&s, i32(box), true)
+	}
+	testing.expect_value(t, s.structure_version, before + changing)
+}
+
+@(test)
+test_set_expansion_refuses_a_slice_that_is_not_one_flag_per_box :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+	before := slice.clone(s.expanded, context.temp_allocator)
+	steps, version := s.structure_version, s.version
+	boxes := graph.box_count(&g)
+
+	for length in ([?]int{0, 1, boxes - 1, boxes + 1, 2 * boxes}) {
+		flags := make([]bool, length, context.temp_allocator)
+		slice.fill(flags, true)
+		testing.expectf(
+			t,
+			!set_expansion(&s, flags),
+			"%d flags were accepted for %d boxes",
+			length,
+			boxes,
+		)
+		testing.expectf(
+			t,
+			slice.equal(s.expanded, before),
+			"%d flags changed the expansion",
+			length,
+		)
+		testing.expect_value(t, s.structure_version, steps)
+		testing.expect_value(t, s.version, version)
+	}
+	testing.expect(t, !set_expansion(&s, nil), "no flags were accepted")
+	testing.expect(t, slice.equal(s.expanded, before), "no flags changed the expansion")
+	testing.expect_value(t, s.structure_version, steps)
+}
+
+@(test)
+test_set_expansion_reads_the_flag_of_a_box_that_cannot_expand_as_false :: proc(t: ^testing.T) {
+	g, ok := load_fixture(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer graph.destroy(&g)
+	s := make_state(&g)
+	defer destroy_state(&s)
+	defer free_all(context.temp_allocator)
+
+	// A start's flags with only the boxes that cannot expand set: nothing changes.
+	flags := slice.clone(s.expanded, context.temp_allocator)
+	leaves := 0
+	for box in 0 ..< graph.box_count(&g) {
+		if !graph.can_expand(&g, i32(box)) {
+			flags[box] = true
+			leaves += 1
+		}
+	}
+	testing.expect(t, leaves > 0, "the fixture has boxes that cannot expand")
+	steps, version := s.structure_version, s.version
+	testing.expect(
+		t,
+		!set_expansion(&s, flags),
+		"the flags of boxes that cannot expand changed it",
+	)
+	testing.expect_value(t, s.structure_version, steps)
+	testing.expect_value(t, s.version, version)
+	for box in 0 ..< graph.box_count(&g) {
+		if !graph.can_expand(&g, i32(box)) {
+			testing.expectf(t, !s.expanded[box], "%s is expanded", box_name(&g, i32(box)))
+		}
+	}
+}

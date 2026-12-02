@@ -66,6 +66,7 @@
 {"type":"edge","kind":"imports","source":"go:example.com/basic/shapes","target":"go:example.com/dep/sub","certainty":"established","sites":[{"file":"shapes/shapes.go","line":4,"col":8}]}
 {"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"basic_windows.go"}}
 {"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"cgo.go"}}
+{"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"excluded/excluded.go"}}
 {"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"extra.go"}}
 {"type":"diagnostic","severity":"warning","message":"excluded by the build configuration","loc":{"file":"gen.go"}}
-{"type":"complete","nodes":46,"edges":19,"diagnostics":4}
+{"type":"complete","nodes":46,"edges":19,"diagnostics":5}

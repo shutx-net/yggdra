@@ -26,6 +26,13 @@ import (
 const loadMode = packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps |
 	packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax | packages.NeedModule
 
+// loadPattern is the pattern that load passes to go/packages. It is also the
+// import path (ID and PkgPath) of the package by which the go command reports
+// that its match of the pattern failed, as it does when it cannot read a
+// directory that the pattern covers: that package has the error and no Dir
+// (docs/go-analyzer.md, "Diagnostics").
+const loadPattern = "./..."
+
 // load loads every package of the module that cfg names, with the pattern ./...
 // from the module's root. A problem in one package is an error of that package;
 // the returned error means that the go command failed before it listed any.
@@ -42,7 +49,7 @@ func load(ctx context.Context, cfg config) ([]*packages.Package, error) {
 		BuildFlags: buildFlags(cfg.tags),
 		Tests:      false,
 		ParseFile:  parseFile,
-	}, "./...")
+	}, loadPattern)
 }
 
 // parseFile parses one source file for go/packages. go/parser adjusts the

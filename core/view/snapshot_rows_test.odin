@@ -139,15 +139,21 @@ test_a_snapshot_without_errors_is_complete :: proc(t: ^testing.T) {
 	testing.expect(t, info.complete, "no error diagnostic: complete")
 	testing.expect_value(t, info.status, "complete")
 	testing.expect_value(t, info.errors, 0)
-	testing.expect_value(t, info.warnings, 4)
-	// The warnings are listed, with a file and no line.
-	if !testing.expect_value(t, len(info.diagnostics), 4) ||
+	testing.expect_value(t, info.warnings, 5)
+	// The warnings are listed, with a file and no line. The file of a directory
+	// that the go command does not report is one of them.
+	if !testing.expect_value(t, len(info.diagnostics), 5) ||
 	   !testing.expect_value(t, len(info.context_rows), 7) ||
 	   !testing.expect(t, len(info.counts) > 3, "the counts of basic") {
 		return
 	}
 	testing.expect_value(t, info.diagnostics[0].severity, snapshot.Severity.Warning)
 	testing.expect_value(t, info.diagnostics[0].location, "basic_windows.go")
+	testing.expect_value(t, info.diagnostics[1].location, "cgo.go")
+	testing.expect_value(t, info.diagnostics[2].severity, snapshot.Severity.Warning)
+	testing.expect_value(t, info.diagnostics[2].location, "excluded/excluded.go")
+	testing.expect_value(t, info.diagnostics[3].location, "extra.go")
+	testing.expect_value(t, info.diagnostics[4].location, "gen.go")
 	testing.expect_value(t, info.context_rows[0], Text_Row{"build_tags", ""})
 	testing.expect_value(t, info.context_rows[1], Text_Row{"cgo_enabled", "false"})
 	testing.expect_value(t, info.context_rows[2], Text_Row{"downloads", "false"})
@@ -162,7 +168,7 @@ test_a_snapshot_without_errors_is_complete :: proc(t: ^testing.T) {
 	testing.expect_value(
 		t,
 		info.counts[len(info.counts) - 1],
-		Text_Row{"diagnostics", "4 (0 errors, 4 warnings)"},
+		Text_Row{"diagnostics", "5 (0 errors, 5 warnings)"},
 	)
 }
 
@@ -293,7 +299,7 @@ test_the_status_bar_texts_of_the_fixtures_count_what_the_snapshot_holds :: proc(
 			{
 				"basic",
 				"complete",
-				"46 nodes, 10 packages (6 external), 10 imports, 9 calls, 4 warnings",
+				"46 nodes, 10 packages (6 external), 10 imports, 9 calls, 5 warnings",
 			},
 		},
 	}
