@@ -883,6 +883,172 @@ The judged changes cost at most 53.92 ms (cmd, `kind-calls`, 2D); the ones that 
 - **What the numbers do not say.** One run on X11 and one `-o:speed` run per snapshot are single values. The sections are those of `app_frame`; below `draw` there is no profile, so the share of raylib and of the driver in `boxes` is not separated from the program's. The owner's hands-on check of the interactive path is not part of these measurements.
 - **Changes of method.** They were made before the numbers were read, except the first, which only adds runs. (1) The `-o:speed` bench of sqlite, libc, and cmd was added after the runs of the verdict showed misses on them (above). (2) The rule that a windowed run overtaken by the load is repeated was written into the script before the first run, and never applied. (3) For the changes and the queries, whose value the targets give no statistic for, the median over the runs of a platform is judged, as for the states, and a single run over the target whose median is under it would be listed as a note (there is none). (4) The env-gated tests ran in two forms, the whole package and only the real-snapshot tests, because the first shares the processors with the package's other tests.
 
+*Where the frame time goes.* Phase 5 listed 12 misses, which are the six states of the tables below (sqlite and libc `package-selected` in 2D, and cmd `package-calls` and `package-selected` in 2D and 3D), each on Wayland and on X11, dominated by `boxes`. This part finds where their frame time goes, with throwaway variants of the renderer, and applies a rule that was fixed before any variant ran to choose the smallest change that leaves every screenshot byte-identical. It changes no file of the repository except this document, and no number of the part above. A variant is a program built from a copy of the committed tree (`git archive HEAD`, with the Dear ImGui library copied in), changed only in that copy by a patch, and built with the command of [development.md](development.md#build) with `-out` outside the repository. The patches, the scripts, the logs, the tables, and the screenshots are in the plan directory of this work, not in the repository. The runs were made on 2026-12-02 on the machine and the Wayland session of the part above (1280 x 800 window, Mesa 26.3.1 on the Radeon 680M), with `--script bench --max-seconds 900` under `timeout 1200`, one run of each program on sqlite, libc, and cmd, behind the same load gate (a run that was LOADED was repeated once: one was, V3 on cmd, with a load average of 1.88 to 2.45, and its repeat was not; the load average was 0.31 to 1.88 at the start and the end of every run that counts). Only Wayland was run, so the rule is judged on the six states and not on their X11 twins.
+
+- **The programs and the rule** (fixed before any variant ran). V0 is the committed program, unchanged. Each of the others is V0 with one change. V1: the boxes go through a larger, multi-buffered rlgl batch made once after the window opens (3 buffers of 65,536 elements, against rlgl's 1 buffer of 8192 elements, which holds 32,768 vertices). V2: the faces and the outlines of the boxes are put into the batch directly from Odin, one `rlBegin` for each kind, the color set when it changes, and `rlVertex3f` for each vertex, without the matrix push, translation, and normals of raylib's `DrawCube` and `DrawCubeWires`. V3: the faces are kept in a vertex array on the GPU (positions and colors), made again only when the view's state changes, and drawn with one call before the outlines, which are emitted as in V2. V4: the lines (the aggregates, the dashes of interface calls, and the crosses of unresolved calls) are computed once for a state of the view and emitted directly as in V2. V5: the labels, with a uniform grid of the rectangles that are placed for the clash test of `place_labels` (the same order and the same acceptance) and the width of each name measured once and kept. The combinations C1 = V1 + V5, C2 = V2 + V5, C3 = V2 + V4 + V5, C4 = V3 + V5, and C5 = V3 + V4 + V5 are measured in this order, and the first one that is pixel-identical, has a p95 of `total` of at most 15.0 ms in each of the six states, keeps every judged change (`kind-calls`, `mode-all`, `expand-package`, `select-declaration`, `kind-imports`, the time of the change and of the first frame after it, in 2D and 3D, on the three snapshots) at most 80 ms, and then meets the same limits in a second run made right after, is chosen. The 15.0 and 80 ms are the margins of this rule for a single run, not the owner's targets of 16.7 and 100 ms. Pixel-identical means that each of a run's 45 screenshots (15 for each snapshot) equals, byte for byte, phase 5's reference of the same name from its first Wayland run.
+- **V0 and the oracle.** V0 reproduces phase 5: its p95 of `total` and of `boxes` in the six states are within 15 % of phase 5's Wayland median, and its 45 screenshots equal phase 5's. The programs of V1 to V5 and C1 to C5 and the program with the split timers also draw the 45 screenshots of phase 5, byte for byte, which is what makes their times comparable: the pictures are the same, and only the way that raylib is handed them differs.
+
+| State | V0 `total` | Phase 5 `total` | Difference | V0 `boxes` | Phase 5 `boxes` | Difference |
+| --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 17.73 | 17.25 | +2.8 % | 10.95 | 9.72 | +12.7 % |
+| libc `package-selected` 2D | 17.13 | 17.23 | -0.6 % | 12.16 | 11.97 | +1.6 % |
+| cmd `package-calls` 2D | 24.73 | 22.18 | +11.5 % | 14.25 | 13.80 | +3.3 % |
+| cmd `package-calls` 3D | 21.79 | 20.97 | +3.9 % | 13.78 | 13.24 | +4.1 % |
+| cmd `package-selected` 2D | 37.80 | 38.19 | -1.0 % | 16.35 | 16.09 | +1.6 % |
+| cmd `package-selected` 3D | 31.67 | 29.68 | +6.7 % | 14.78 | 13.46 | +9.8 % |
+
+- **What the frame time is made of.** A program that is V0 with timers and no other change (the clock is read for a whole loop or a whole call, never for each name or dash: reading it is a system call in Odin's `time` package, and doing so for each name made the labels 6 ms slower in a trial) gives the parts of `boxes`, `lines`, and `labels`: p95 in ms, one run. `faces` is the loop of `DrawCubeV` over the shown boxes, `outlines` the loop of `DrawCubeWiresV`, and `flush` an explicit `rlDrawRenderBatchActive` after them; `anchors` is `anchor_points`, `collect` is `collect_lines`, `dashes` the `dash_segments` of the interface-call lines (computed in a pass of their own), `draw_line` the `DrawLine3D` calls, and `markers` the crosses. The parts of a section do not add up to its p95, which is taken over frames.
+
+| State | faces | outlines | flush | `boxes` | anchors | collect | dashes | draw_line | markers | `lines` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 6.61 | 4.19 | 0.01 | 10.57 | 0.10 | 1.33 | 0.04 | 1.80 | 0.28 | 3.68 |
+| libc `package-selected` 2D | 8.29 | 5.17 | 0.02 | 12.91 | 0.11 | 0.73 | 0.02 | 0.95 | 0.09 | 1.86 |
+| cmd `package-calls` 2D | 8.94 | 5.47 | 0.03 | 14.34 | 0.28 | 2.06 | 0.11 | 3.24 | 0.27 | 5.89 |
+| cmd `package-calls` 3D | 8.25 | 5.45 | 0.02 | 13.57 | 0.53 | 2.03 | 0.11 | 3.36 | 0.26 | 6.31 |
+| cmd `package-selected` 2D | 9.42 | 6.24 | 0.04 | 15.48 | 0.31 | 2.18 | 0.12 | 3.22 | 0.26 | 6.09 |
+| cmd `package-selected` 3D | 8.50 | 5.43 | 0.03 | 13.68 | 0.51 | 1.98 | 0.12 | 3.27 | 0.27 | 6.10 |
+
+| State | candidates | place | draw_text | labels_rest | `labels` | `swap` | `total` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 0.43 | 0.39 | 0.83 | 0.14 | 1.71 | 3.90 | 17.50 |
+| libc `package-selected` 2D | 0.32 | 0.04 | 0.22 | 0.15 | 0.71 | 2.74 | 16.83 |
+| cmd `package-calls` 2D | 0.57 | 0.11 | 0.22 | 0.40 | 1.27 | 4.69 | 25.13 |
+| cmd `package-calls` 3D | 0.52 | 0.02 | 0.08 | 0.41 | 1.00 | 0.32 | 21.72 |
+| cmd `package-selected` 2D | 3.87 | 5.34 | 1.41 | 0.50 | 11.06 | 7.47 | 38.14 |
+| cmd `package-selected` 3D | 3.66 | 4.50 | 0.80 | 0.48 | 9.39 | 0.37 | 30.67 |
+
+  A box is 36 vertices of faces and 24 of an outline (the vertices that raylib's `DrawCubeV` and `DrawCubeWiresV` put into the batch were captured from the batch's own arrays), and a line is 2. In cmd `package-selected` 2D the faces of 6,300 boxes are 226,800 vertices and cost 9.42 ms, which is 41.5 ns a vertex, and the outlines are 151,200 vertices and cost 6.24 ms, which is 41.3 ns a vertex; over the six states the two come to 35.9 to 46.8 ns a vertex, and a box in cmd `package-selected` 2D costs 1.5 microseconds for its faces and 0.99 for its outline. Raylib's `DrawCubeV` pushes the matrix, translates it to the box, and gives `rlVertex3f` each vertex, which with the matrix on the stack multiplies it by the transform and writes its position, texture coordinate, normal, and color (36 bytes) into four arrays; the batch holds 32,768 vertices, and every time it is full its arrays are uploaded with four `glBufferSubData` calls and drawn, so cmd's 6,300 boxes are about 11.5 batches in a frame. The explicit flush is nothing (0.01 to 0.04 ms): the submission is in the loops. In the same state a line costs 97 ns in the `DrawLine3D` calls and 65 ns in `collect_lines`, for 33,336 lines. The names cost most in `place_labels` and `collect_label_candidates` when the selection forces many of them (cmd `package-selected` 2D: 5.34 ms for the placement and 3.87 ms for the candidates, which measure the width of each name with `MeasureText` every frame, and 1.41 ms to draw the 194 names that were placed).
+- **The variants alone** (p95 of `total` and of the section that each changes, in ms, one run each). V1 and V2 do not lower `boxes`: V1 lowers it in sqlite (9.03 against 10.95 ms), leaves it as it is in libc, and leaves it equal or higher in the four cmd states (19.04 against 16.35 ms in `package-selected` 2D), and V2 puts fewer calls and no matrix multiplication around the same vertices and is higher than V0 in five of the six states, so the cost is in the vertices that go through `rlVertex3f` and not in the calls around them or in a wait for the buffer. V3 takes the faces out of that path (the same triangles are still drawn by the GPU), and its `boxes` is 4.91 to 7.03 ms in every state against 10.95 to 16.35 ms in V0. V4 takes `lines` from 1.82 to 6.32 ms down to 1.00 to 3.41 ms, and V5 takes `labels` in cmd `package-selected` from 10.93 and 9.45 ms (2D and 3D) to 5.52 and 4.58 ms.
+
+| State, p95 of `total` (ms) | V0 | V1 | V2 | V3 | V4 | V5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 17.73 | 17.65 | 17.63 | 12.68 | 15.12 | 16.75 |
+| libc `package-selected` 2D | 17.13 | 16.56 | 17.69 | 11.95 | 16.74 | 16.69 |
+| cmd `package-calls` 2D | 24.73 | 24.75 | 25.59 | 17.41 | 22.98 | 24.66 |
+| cmd `package-calls` 3D | 21.79 | 22.50 | 22.54 | 14.46 | 17.83 | 20.79 |
+| cmd `package-selected` 2D | 37.80 | 38.30 | 41.04 | 28.55 | 34.56 | 31.79 |
+| cmd `package-selected` 3D | 31.67 | 34.56 | 30.68 | 23.04 | 30.02 | 25.18 |
+
+| State (ms) | `boxes` V0 | V1 | V2 | V3 | `lines` V0 | V4 | `labels` V0 | V5 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 10.95 | 9.03 | 11.14 | 4.91 | 3.82 | 1.58 | 1.90 | 1.29 |
+| libc `package-selected` 2D | 12.16 | 12.22 | 13.23 | 7.03 | 1.82 | 1.00 | 0.68 | 0.60 |
+| cmd `package-calls` 2D | 14.25 | 14.26 | 15.93 | 6.57 | 6.09 | 2.91 | 1.28 | 1.11 |
+| cmd `package-calls` 3D | 13.78 | 13.93 | 14.13 | 6.25 | 6.10 | 2.93 | 0.98 | 0.86 |
+| cmd `package-selected` 2D | 16.35 | 19.04 | 18.59 | 6.73 | 6.32 | 3.17 | 10.93 | 5.52 |
+| cmd `package-selected` 3D | 14.78 | 15.27 | 14.09 | 5.86 | 6.02 | 3.41 | 9.45 | 4.58 |
+
+  The `swap` section, which is `EndDrawing` and holds the wait for the GPU, has a tail in 2D (a p95 of 3.40 to 7.37 ms in V0, against a median of about 0.3 ms); it falls to 0.32 and 0.31 ms in V3 on sqlite and libc, stays at 4.65 and 6.86 ms in V3 on cmd `package-calls` and `package-selected` in 2D, and is 0.27 to 1.22 ms in those two states in the two runs of C5 (the `swap` of the combinations is in the summary of the plan directory). The `swap` of the programs alone:
+
+| State, p95 of `swap` (ms) | V0 | V1 | V2 | V3 | V4 | V5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 3.57 | 3.75 | 3.70 | 0.32 | 2.70 | 3.96 |
+| libc `package-selected` 2D | 3.40 | 2.01 | 2.99 | 0.31 | 3.34 | 2.68 |
+| cmd `package-calls` 2D | 4.52 | 3.72 | 4.22 | 4.65 | 5.37 | 4.54 |
+| cmd `package-calls` 3D | 0.54 | 0.41 | 0.43 | 0.33 | 0.24 | 0.24 |
+| cmd `package-selected` 2D | 7.37 | 7.07 | 7.08 | 6.86 | 7.36 | 6.61 |
+| cmd `package-selected` 3D | 0.40 | 0.49 | 0.38 | 0.32 | 0.37 | 0.26 |
+
+- **The pictures.** Every program of the rule, V0 to V5 and C1 to C5, drew 45 screenshots that equal phase 5's, byte for byte. The vertices that V2 to V4 emit are raylib's bit for bit (4,000 random boxes and lines of every magnitude, compared with what `DrawCubeV`, `DrawCubeWiresV`, and `DrawLine3D` write into a batch: no vertex differs), V3's model-view-projection matrix is rlgl's own product, and the 69 tests of the renderer's package (the 67 of the committed tree, which pin the placement of the names among other things, and 2 that compare it with the clash test over every rectangle on random sets, one of which fails when the grid is made to look at one column of cells only) pass in the copy of V5. A variant of V5 that places the names twice in every frame, as V0 does and with the grid, and compares the two, ran the whole bench on the three snapshots (1,046, 1,037, and 1,034 frames) and found no frame in which they differ.
+
+| Program | Run | Screenshots identical to phase 5's | Screenshots that differ, by snapshot |
+| --- | --- | --- | --- |
+| V0 | 1 | 45 of 45 | none |
+| split timers | 1 | 45 of 45 | none |
+| V1 | 1 | 45 of 45 | none |
+| V2 | 1 | 45 of 45 | none |
+| V3 | 1 | 45 of 45 | none |
+| V4 | 1 | 45 of 45 | none |
+| V5 | 1 | 45 of 45 | none |
+| V5 with the check | 1 | 45 of 45 | none |
+| C1 | 1 | 45 of 45 | none |
+| C2 | 1 | 45 of 45 | none |
+| C3 | 1 | 45 of 45 | none |
+| C4 | 1 | 45 of 45 | none |
+| C5 | 1 | 45 of 45 | none |
+| C5 | 2 | 45 of 45 | none |
+| C5 + B | 1 | 20 of 45 | sqlite 4, libc 8, cmd 13 |
+| C5 + B | 2 | 20 of 45 | sqlite 4, libc 8, cmd 13 |
+| C5 + C | 1 | 36 of 45 | sqlite 4, libc 1, cmd 4 |
+| C5 + C | 2 | 36 of 45 | sqlite 4, libc 1, cmd 4 |
+| C5 + D | 1 | 20 of 45 | sqlite 4, libc 8, cmd 13 |
+| C5 + D | 2 | 20 of 45 | sqlite 4, libc 8, cmd 13 |
+
+- **The combinations and the choice.** None meets the rule. C5, the most that the pixel-identical changes do, brings sqlite, libc, and cmd `package-calls` 3D under 15.0 ms in both of its runs and cmd `package-calls` 2D in its second (15.70, then 12.86 ms), and leaves cmd `package-selected` at 19.24 and 18.88 ms in 2D and at 16.16 and 16.12 ms in 3D. No judged change comes near 80 ms (the largest of any run is 60.61 ms). The rule's steps: C1, C2, and C3 fail in all six states (C3 in sqlite by 0.04 ms), C4 in three, and C5 in three in its first run; its second run, which the rule does not look at because its first run failed, fails in two. No combination is chosen, and the second run of a combination was made only for C5.
+
+| Combination | Run | Largest p95 of `total` of the six states (ms) | States over 15.0 ms | Largest judged change (ms) | Pixel-identical | Rule |
+| --- | --- | --- | --- | --- | --- | --- |
+| C1 | 1 | 33.60 (cmd `package-selected` 2D) | 6 | 56.78 | yes | fails |
+| C2 | 1 | 33.03 (cmd `package-selected` 2D) | 6 | 54.93 | yes | fails |
+| C3 | 1 | 29.39 (cmd `package-selected` 2D) | 6 | 54.18 | yes | fails |
+| C4 | 1 | 26.51 (cmd `package-selected` 2D) | 3 | 55.07 | yes | fails |
+| C5 | 1 | 19.24 (cmd `package-selected` 2D) | 3 | 55.35 | yes | fails |
+| C5 | 2 | 18.88 (cmd `package-selected` 2D) | 2 | 53.31 | yes | fails |
+
+| State, p95 of `total` (ms) | V0 | C1 run 1 | C2 run 1 | C3 run 1 | C4 run 1 | C5 run 1 | C5 run 2 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 17.73 | 17.17 | 17.38 | 15.04 | 9.90 | 11.23 | 8.88 |
+| libc `package-selected` 2D | 17.13 | 16.61 | 17.25 | 17.04 | 10.56 | 7.81 | 8.65 |
+| cmd `package-calls` 2D | 24.73 | 24.64 | 22.92 | 21.91 | 16.34 | 15.70 | 12.86 |
+| cmd `package-calls` 3D | 21.79 | 22.43 | 21.77 | 18.82 | 13.54 | 10.81 | 10.77 |
+| cmd `package-selected` 2D | 37.80 | 33.60 | 33.03 | 29.39 | 26.51 | 19.24 | 18.88 |
+| cmd `package-selected` 3D | 31.67 | 27.24 | 25.94 | 23.41 | 17.78 | 16.16 | 16.12 |
+
+- **The diagnostic at 640 x 400** (cmd, one run each): a frame whose `boxes` does not shrink with the window is not limited by the GPU's fill. V0's `boxes` of the four cmd states goes from 14.25, 13.78, 16.35, and 14.78 ms to 13.44, 13.14, 13.35, and 13.72 ms, so most of it is not fill; the names shrink the most (in cmd `package-selected` 2D the labels of V0 go from 10.93 to 6.33 ms, because fewer fit), and C5 at 640 x 400 is 12.92 ms in that state against 19.24 ms at 1280 x 800.
+
+| State (p95, ms) | V0 `total` 1280 x 800 | V0 `total` 640 x 400 | V0 `boxes` 1280 x 800 | V0 `boxes` 640 x 400 | C5 `total` 1280 x 800 | C5 `total` 640 x 400 | C5 `boxes` 1280 x 800 | C5 `boxes` 640 x 400 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cmd `package-calls` 2D | 24.73 | 21.01 | 14.25 | 13.44 | 15.70 | 9.21 | 8.49 | 5.23 |
+| cmd `package-calls` 3D | 21.79 | 20.76 | 13.78 | 13.14 | 10.81 | 9.83 | 6.01 | 5.62 |
+| cmd `package-selected` 2D | 37.80 | 26.19 | 16.35 | 13.35 | 19.24 | 12.92 | 7.31 | 5.88 |
+| cmd `package-selected` 3D | 31.67 | 27.26 | 14.78 | 13.72 | 16.16 | 13.45 | 6.81 | 5.86 |
+
+- **The visible options of open question 6, on top of C5** (benched because no combination meets the rule; the owner answered A on 2026-12-02: no visible change is approved in advance, so none is chosen here). B draws no outline for a box whose smaller side is under 2 pixels on the screen, C draws no box whose larger side is under 1 pixel, and D is both; the size of a box is that of its top face at its center, with the pixels a unit as the labels measure it, and a box that C does not draw still counts as shown, so that the script's own check of the boxes drawn passes (a measurement-only build: it does not skip the hovering or the picking of such a box, and the `boxes` count of its state lines is the number of boxes shown, not of boxes drawn). Each was run twice, because C's first run was slower than C5 in sections that C does not touch (cmd `package-selected` 2D: 26.56 ms against 19.24, with `lines` and `labels` also larger); its second run is 18.68 ms. None of the options lowers the frame time where it misses: cmd `package-selected` stays at 18.6 to 18.9 ms in 2D in the second runs of C5 and of all three options. In that state, which frames one package, the options leave the picture as it is; so they do in sqlite `package-selected` 2D, and the three pictures that the decision asks for (cmd `package-calls` 2D, cmd `package-selected` 2D, and sqlite `package-selected` 2D) are identical to phase 5's under every option but one, cmd `package-calls` 2D under B and D (680 pixels of 1,024,000 differ, by at most 39 in a channel). B and D change the overviews and the 3D views of libc and cmd (in cmd `package-calls` 3D, another of the six states, 1,391 pixels differ, by at most 132 in a channel), C only the states with every box expanded (which the verdict does not judge), and the largest change of any option is in one of those. The tables give the p95 of `total` in both runs, the sections in the second run, the largest judged change, the three pictures, and the picture that each option changes most:
+
+| State, p95 of `total` (ms) | C5 run 1 | C5 run 2 | C5 + B run 1 | C5 + B run 2 | C5 + C run 1 | C5 + C run 2 | C5 + D run 1 | C5 + D run 2 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 11.23 | 8.88 | 10.26 | 11.88 | 8.73 | 9.00 | 9.56 | 13.48 |
+| libc `package-selected` 2D | 7.81 | 8.65 | 8.26 | 8.23 | 8.61 | 11.23 | 9.84 | 9.98 |
+| cmd `package-calls` 2D | 15.70 | 12.86 | 12.13 | 11.88 | 13.45 | 11.65 | 12.93 | 13.09 |
+| cmd `package-calls` 3D | 10.81 | 10.77 | 11.44 | 11.05 | 11.23 | 11.80 | 10.91 | 11.91 |
+| cmd `package-selected` 2D | 19.24 | 18.88 | 20.95 | 18.64 | 26.56 | 18.68 | 20.50 | 18.81 |
+| cmd `package-selected` 3D | 16.16 | 16.12 | 17.08 | 16.70 | 16.57 | 19.79 | 16.69 | 17.54 |
+
+| State, run 2 (ms) | C5 `boxes` | `lines` | `labels` | C5 + B `boxes` | `lines` | `labels` | C5 + C `boxes` | `lines` | `labels` | C5 + D `boxes` | `lines` | `labels` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite `package-selected` 2D | 4.29 | 1.94 | 1.59 | 5.49 | 2.32 | 1.76 | 4.25 | 1.89 | 1.55 | 5.82 | 2.59 | 2.22 |
+| libc `package-selected` 2D | 5.75 | 1.05 | 0.67 | 5.53 | 1.02 | 0.63 | 7.59 | 1.29 | 0.79 | 7.01 | 1.27 | 0.86 |
+| cmd `package-calls` 2D | 7.39 | 3.51 | 1.25 | 6.58 | 3.23 | 1.17 | 6.44 | 3.17 | 1.15 | 7.07 | 3.57 | 1.28 |
+| cmd `package-calls` 3D | 5.92 | 3.10 | 0.89 | 6.20 | 3.12 | 0.90 | 6.78 | 3.43 | 0.93 | 6.76 | 3.27 | 0.94 |
+| cmd `package-selected` 2D | 7.15 | 3.53 | 6.23 | 7.16 | 3.49 | 6.29 | 7.25 | 3.51 | 6.45 | 7.26 | 3.52 | 6.32 |
+| cmd `package-selected` 3D | 6.30 | 3.15 | 4.82 | 7.06 | 3.23 | 5.29 | 7.91 | 3.86 | 6.30 | 7.13 | 3.75 | 5.37 |
+
+| Program | Run | Largest judged change (ms) | Screenshots that differ from phase 5's |
+| --- | --- | --- | --- |
+| C5 | 1 | 55.35 | 0 of 45 |
+| C5 | 2 | 53.31 | 0 of 45 |
+| C5 + B | 1 | 55.24 | 25 of 45 |
+| C5 + B | 2 | 55.10 | 25 of 45 |
+| C5 + C | 1 | 56.56 | 9 of 45 |
+| C5 + C | 2 | 55.45 | 9 of 45 |
+| C5 + D | 1 | 60.61 | 25 of 45 |
+| C5 + D | 2 | 54.51 | 25 of 45 |
+
+| Screenshot (phase 5's reference against the option's) | C5 + B | C5 + C | C5 + D |
+| --- | --- | --- | --- |
+| cmd `03-package-calls-2d` | 680 of 1,024,000 pixels (0.066 %), largest difference of a channel 39 | identical | 680 of 1,024,000 pixels (0.066 %), largest difference of a channel 39 |
+| cmd `04-package-selected-2d` | identical | identical | identical |
+| sqlite `04-package-selected-2d` | identical | identical | identical |
+
+| Option | Screenshots that differ | The one that differs most | Its pixels that differ | Largest difference of a channel in any |
+| --- | --- | --- | --- | --- |
+| C5 + B | 25 | cmd `13-everything-calls-3d` | 22,533 of 1,024,000 (2.200 %) | 203 |
+| C5 + C | 9 | cmd `13-everything-calls-3d` | 830 of 1,024,000 (0.081 %) | 165 |
+| C5 + D | 25 | cmd `13-everything-calls-3d` | 22,528 of 1,024,000 (2.200 %) | 203 |
+
+- **What remains in cmd `package-selected`, and what this part does not say.** At C5 the 18.88 ms of cmd `package-selected` 2D in its second run are 10.81 ms of `draw` (7.15 of `boxes`, which are the 24 vertices of each of the 6,300 outlines, and 3.53 of `lines`, which are the 66,672 vertices of the 33,336 lines; rlgl's retained draw, `rlDrawVertexArray`, draws triangles only, so neither can be kept on the GPU through it) and 6.23 ms of `labels`, which V5 halved and did not remove. No pixel-identical program that was measured goes below these, and the visible options of the question leave this state alone. Culling the boxes and the lines that lie outside the view is a change that would leave the pictures as they are and was not tried or measured here. The numbers are one run of each program (two for C5 and for the options), p95 over the 60 frames of a state, on a machine that was shared with other sessions' jobs (the runs that count were not LOADED); C5's `package-calls` 2D shows a difference of 2.84 ms between its two runs, so a difference of that size between two programs is within the noise of one run. The split timers perturb the program they time a little (they read the clock about a dozen times in a frame). V3 depends on rlgl's default shader and on the order of its draw calls, which the pictures check and a change of raylib could break.
+- **Changes of method.** They were made before any variant was judged by the rule. (1) The first trial of the split timers read the clock around each `MeasureText` call and each `dash_segments` call, which made the labels 17.17 ms in cmd `package-selected` 2D against 10.93; the clock is now read around whole loops, the dashes are computed in a pass of their own, and nothing of that trial is used. (2) An earlier trial of V0 on a loaded machine gave a p95 of `boxes` 16.7 % above phase 5's median in libc and was repeated, as the criterion says; the full run in which V0 agrees at once is the one that counts. (3) V5 holds both the grid and the cached widths, because the split timers show both the placement and the candidates large in cmd `package-selected`. (4) "The 12 miss states" are applied as the six states of this part on Wayland. (5) The second runs of C5 and of the options were added after the first full run, for the reason given above; they change no verdict.
+
 ### Phase 5 — Future Extensions
 
 - Structural differences between two commits.
