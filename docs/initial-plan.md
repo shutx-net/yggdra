@@ -662,6 +662,227 @@ On the same load, the default state costs about 1.3 times what it did in Phase 2
 - **What the numbers allow.** (I), (C1), and (C3) look at every edge and site of their kind, so for them there is no sampling error. (C2) and (R) are samples, and 0 errors in `n` independent samples bounds the error rate at about 3/`n` with 95 % confidence: the 30 verdicts of each class of (C2) bound it at about 10 %, the 90 together at about 3.3 %, and the 15 `unclassified` samples of each module in (R) at about 20 %, the 60 together at 5 %. The three modules of (C2) are not independent draws of one population, so this is a reading, not a proof. The checks leave open the target of a call that goes through a method of a receiver or through a function value, which is about 40 % of the sites: it is checked in full by the callee's name and the enclosing declaration, and by the 90 verdicts, but the receiver's type is not recomputed, because the program computes no type. A `.Error()` call with no arguments that has no edge is taken for the method of the built-in `error` without checking the receiver (265 calls in the six modules), and a call through a function value that has no edge is found only where the syntax shows it (a variable, a field, a result).
 - **Changes of method after the first runs.** They were made before any verdict was written. As first written, `suspicious` meant that the callee's last identifier equals the name of any function or method node of the module, which put 488 calls of x/tools, 2 of libc, 16,565 of std, and 1,853 of cmd there, all of them conversions, such as `uint64(x)` and `int(x)` (the modules have methods named `uint64`, `int`, and `Pointer`). That cannot be reviewed by hand and ignores what the identifier names, so it was replaced by a reading of what the syntax says the callee is: a plain identifier that go/parser or the package's top-level names make a function, a variable, or a constant, or that names nothing known (also through a dot import); a name qualified by an import that is a function node of that package or that the imported package's source declares as a function or a variable; any other selector (a method, or a field of function type); a dereferenced variable or field (`(*f)(x)`); and a callee that is the result of an expression. A review compared the two readings call by call: every call that the first reading flags and the second does not (the 488, 2, 16,565, and 1,853 above) is a conversion (to a predeclared type, to a type or an alias of the package, to a type of an imported package, or to a type parameter), each checked against its declaration in the source, and the second reading flags 14 calls that the first did not (4 in std and 10 in cmd). Every `unclassified` call (295,392 in the six modules) was checked the same way and is a conversion. The program also learned the declarations of the imported packages and go/parser's resolution of identifiers, (C3) was added, the review by hand of (C1) was widened to the unresolved sites of an identifier named like a built-in, and the `builtin` and `.Error()` buckets were made stricter than the first text, which moved no call in any of the six modules. The checks were tried on corrupted copies of a snapshot (a moved or deleted site, a changed source or target, a deleted edge, and wrong, missing, and extra verdicts) and failed where they should.
 
+*Measurements.* This part measures and judges, and it changes no program: no optimization was made, no bound or build flag was touched, and no timing assertion was added. The runs were made on 2026-12-02 from the committed tree (commit e4ee0e2), built by the commands of [development.md](development.md#build), with Go 1.27.3, Odin dev-2026-11, GNU time 1.10, and no network. The machine has 16 processors (AMD Ryzen 7 7735HS) and 30,841 MiB of memory. raylib 6.2 drew through Mesa 26.3.1 (OpenGL 4.6) on an AMD Radeon 680M, in a 1280 x 800 window on a 1920 x 1200 display, on Wayland (the KDE session as it is, `GLFW - Wayland`) and on X11 (XWayland, `env XDG_SESSION_TYPE=x11`, `GLFW - X11`). The scripts, the throwaway program for the read, build, and layout (built against `core/` with `-collection`), the `-o:speed` builds, the logs, the tables, and the screenshots are in the plan directory of this work, not in the repository.
+
+- **The snapshots.** The five largest of Phase 3's six: x/tools, sqlite, and libc from the module cache, and the Go distribution's `std` and `cmd` of Go 1.27.3. A scan of all six with these programs wrote the same bytes as Phase 3's files (every SHA-256 equal), so the analyzer did not change since. Every one is far inside the limits of [contract.md](contract.md): the largest share of a limit is 0.02881 of the stream size (cmd, 1 GiB) and 0.02625 of the records (cmd, 4,000,000).
+
+| Snapshot | x/tools | sqlite | libc | std | cmd |
+| --- | --- | --- | --- | --- | --- |
+| Version or Go release | v0.52.0 | v1.61.1 | v1.79.0 | Go 1.27.3 | Go 1.27.3 |
+| Nodes (packages of the module, external packages) | 6,622 (215, 92) | 5,054 (13, 36) | 5,390 (30, 26) | 24,264 (353, 8) | 19,981 (192, 166) |
+| Boxes (groups and nodes) | 6,851 | 5,069 | 5,422 | 24,632 | 20,181 |
+| `imports` edges / sites | 2,213 / 3,350 | 112 / 364 | 137 / 208 | 2,618 / 5,597 | 2,790 / 5,568 |
+| `calls` edges: concrete / interface method / unresolved | 14,122 / 1,158 / 434 | 26,159 / 63 / 368 | 11,620 / 1 / 41 | 49,327 / 2,623 / 1,038 | 79,503 / 1,744 / 829 |
+| `calls` edges, total / sites | 15,714 / 24,610 | 26,590 / 62,489 | 11,662 / 26,903 | 52,988 / 80,983 | 82,076 / 172,344 |
+| Warnings (diagnostics) | 31 | 327 | 1,283 | 1,213 | 137 |
+| Records | 24,582 | 32,085 | 18,474 | 81,085 | 104,986 |
+| Stream size (bytes) | 6,244,353 | 9,718,452 | 4,361,519 | 17,708,936 | 30,938,788 |
+| Longest line (bytes) | 5,465 | 79,159 | 69,106 | 26,219 | 144,601 |
+| Of the limits: longest line (16 MiB), records (4,000,000), size (1 GiB) | 0.00033 / 0.00615 / 0.00582 | 0.00472 / 0.00802 / 0.00905 | 0.00412 / 0.00462 / 0.00406 | 0.00156 / 0.02027 / 0.01649 | 0.00862 / 0.02625 / 0.02881 |
+
+- **The load.** Before every timed run a script waited until the 1-minute load average was below 2.0 (polling every 30 s for at most 15 minutes) and wrote the result into the run's log, which starts and ends with `nproc` and `/proc/loadavg`. A run counts as LOADED when its gate was not reached or the load at its start or end was 2.0 or more. Another job (`logdb.test`, a `go test` of another session, seen in `loadwatch.log`) kept the load average between 1.1 and 1.9 and raised it above 2.0 from time to time. The gate was reached at each of the 82 runs, after waiting 9 s at most; the load at the start of a run was 0.57 to 1.97, and at its end 0.57 to 3.25. Three runs of the analyzer ended with a load of 2.0 or more and are marked LOADED below (x/tools run 2, libc run 3, cmd run 5). Every other run, including all the runs behind the other tables, was quiet by this rule. No windowed run was LOADED, and none was made again (a windowed run that the machine's load overtook would have been kept as evidence and repeated, at most twice; none was).
+- **The analyzer** (`bin/go-analyzer` under GNU time -v, the output compared with the snapshot after each run: identical every time). Phase 3 measured x/tools at 1.07 to 1.17 s and 637 to 665 MiB, and sqlite at 2.51 to 2.61 s and 819 to 844 MiB, on another load. The memory is the same, the time is about a tenth higher on this machine. The one slow run of cmd (5.46 s, against 3.69 to 4.70 s in the other four) was not flagged by the load average; the LOADED runs are x/tools run 2 (1.25 s), libc run 3 (1.55 s), and cmd run 5 (3.79 s), inside the ranges.
+
+| Snapshot | Runs | Wall time (s) | Maximum resident set (MiB) | Runs with a load of 2.0 or more |
+| --- | --- | --- | --- | --- |
+| x/tools | 3 | 1.24 to 1.27 | 638 to 657 | LOADED: run 2 |
+| sqlite | 3 | 2.83 to 2.84 | 821 to 839 | none |
+| libc | 5 | 1.44 to 1.55 | 453 to 456 | LOADED: run 3 |
+| std | 5 | 1.64 to 1.69 | 633 to 669 | none |
+| cmd | 5 | 3.69 to 5.46 | 1566 to 1598 | LOADED: run 5 |
+
+- **Read, build, and layout, without a window** (a throwaway program, 5 repetitions on each snapshot, each from nothing; the median and, in parentheses, the minimum; the default optimization of the product build, then `-o:speed`). Reading the stream is the largest step before the first frame, 0.14 to 0.94 s with the default build and 0.03 to 0.19 s with `-o:speed`. Everything after it, the graph, both layouts, the state, `set_edge_kind(calls)`, and `set_expansion` with every box expanded, takes under 50 ms for every snapshot. The program is not the viewer: its largest resident set (cmd) is 59.2 MiB.
+
+| Step: median (minimum), default / -o:speed, ms | x/tools | sqlite | libc | std | cmd |
+| --- | --- | --- | --- | --- | --- |
+| snapshot.load_file | 273.46 (179.41) / 37.59 (37.30) | 288.65 (286.58) / 58.57 (57.75) | 139.74 (138.23) / 28.26 (28.15) | 569.08 (563.26) / 121.10 (118.52) | 937.68 (930.18) / 189.26 (186.66) |
+| graph.build | 1.78 (1.64) / 0.39 (0.37) | 1.57 (1.53) / 0.37 (0.36) | 1.11 (1.09) / 0.21 (0.21) | 5.20 (5.14) / 1.53 (1.18) | 5.74 (5.65) / 1.57 (1.39) |
+| layout.compute flat | 2.06 (1.81) / 0.72 (0.70) | 1.41 (1.37) / 0.51 (0.49) | 2.05 (2.00) / 0.72 (0.70) | 8.03 (7.92) / 3.10 (2.91) | 7.23 (7.11) / 2.64 (2.55) |
+| layout.compute import_layer | 2.00 (1.91) / 0.73 (0.71) | 1.45 (1.43) / 0.50 (0.49) | 2.14 (2.11) / 0.69 (0.69) | 8.27 (8.06) / 2.99 (2.81) | 7.48 (7.36) / 2.53 (2.52) |
+| view.make_state | 0.79 (0.76) / 0.20 (0.20) | 0.31 (0.30) / 0.05 (0.05) | 0.27 (0.27) / 0.04 (0.04) | 1.68 (1.65) / 0.40 (0.39) | 1.65 (1.62) / 0.36 (0.34) |
+| view.set_edge_kind calls | 6.18 (5.95) / 2.26 (2.25) | 15.74 (15.65) / 5.43 (5.35) | 7.17 (7.11) / 2.38 (2.35) | 22.69 (22.48) / 8.61 (8.35) | 47.10 (46.87) / 16.69 (16.41) |
+| view.set_expansion every box | 3.70 (3.55) / 1.03 (1.02) | 5.64 (5.59) / 1.54 (1.51) | 2.65 (2.57) / 0.66 (0.65) | 12.29 (12.19) / 3.66 (3.44) | 18.62 (18.25) / 5.07 (4.93) |
+
+- **The env-gated tests** of `core/snapshot`, `core/graph`, and `core/layout` (`YGGDRA_REAL_SNAPSHOTS`, the unoptimized test build with memory tracking, 3 runs each; they know x/tools and sqlite only). All passed. Each was run as the whole package (as the documented command runs it, so the real-snapshot test shares the processors with the others) and with only its real-snapshot tests (`-define:ODIN_TEST_NAMES`). A layout takes 1.57 to 3.21 ms against the test's bound of 100 ms. The read, whose 1 s bound Phase 4 removed, takes 194 to 419 ms.
+
+| Package | What | Snapshot | Whole package, 3 runs (ms) | Real-snapshot tests alone, 3 runs (ms) |
+| --- | --- | --- | --- | --- |
+| core/snapshot | read | x-tools-v0.52.0 | 251.48 to 272.43 | 194.10 to 196.03 |
+| core/snapshot | read | modernc-sqlite-v1.61.1 | 375.25 to 419.24 | 302.82 to 308.70 |
+| core/graph | build | x-tools-v0.52.0 | 2.68 to 2.89 | 2.35 to 2.40 |
+| core/graph | build | modernc-sqlite-v1.61.1 | 2.28 to 2.62 | 2.22 to 2.28 |
+| core/graph | aggregate Expanded | x-tools-v0.52.0 | 12.39 to 13.11 | 9.99 to 10.65 |
+| core/graph | aggregate Expanded | modernc-sqlite-v1.61.1 | 16.87 to 17.18 | 16.80 to 16.91 |
+| core/layout | layout Flat | x-tools-v0.52.0 | 2.20 to 2.23 | 2.00 to 2.36 |
+| core/layout | layout Flat | modernc-sqlite-v1.61.1 | 1.57 to 1.61 | 1.57 to 1.68 |
+| core/layout | layout Import_Layer | x-tools-v0.52.0 | 2.22 to 2.24 | 2.07 to 2.16 |
+| core/layout | layout Import_Layer | modernc-sqlite-v1.61.1 | 3.09 to 3.21 | 3.05 to 3.16 |
+
+- **Frames.** `bin/yggdra view <snapshot> --script bench --out-dir <dir> --max-seconds 900` under `timeout 1200` and GNU time -v, 3 runs on Wayland and 1 on X11 on each of the five snapshots, run in rounds (a round is one run of each snapshot). Every run exited 0, and the 20 runs of the product build drew 1,034 to 1,046 frames in 10.5 to 30.0 s. The only `WARNING` lines are the 3 lines of GLFW error 65548 in each Wayland run, and X11 has none. p50 and p95 are of the 60 measured frames of a state (3 for each character typed, 9 to 21 frames, for `search`), in milliseconds, as the median over the 3 Wayland runs and as the one X11 run.
+
+| State, view: p50 / p95 of `total`, Wayland, median over 3 runs (ms) | x/tools | sqlite | libc | std | cmd |
+| --- | --- | --- | --- | --- | --- |
+| overview-imports 2D | 2.84 / 3.73 | 1.08 / 1.53 | 1.07 / 1.75 | 4.74 / 5.33 | 3.49 / 4.29 |
+| overview-imports 3D | 2.55 / 2.74 | 0.98 / 1.18 | 1.01 / 1.10 | 4.21 / 4.44 | 3.31 / 3.40 |
+| overview-calls 2D | 2.81 / 3.03 | 1.09 / 1.68 | 1.05 / 1.86 | 5.22 / 5.60 | 3.59 / 4.10 |
+| overview-calls 3D | 2.58 / 2.62 | 1.00 / 1.30 | 1.01 / 1.34 | 4.81 / 4.93 | 3.45 / 3.83 |
+| overview-calls-all 2D | 3.53 / 4.58 | 1.09 / 1.42 | 1.07 / 1.49 | 5.07 / 5.68 | 4.18 / 4.67 |
+| overview-calls-all 3D | 3.27 / 3.37 | 1.06 / 1.75 | 1.02 / 1.28 | 4.81 / 4.99 | 3.87 / 3.92 |
+| package-calls 2D | 4.33 / 5.09 | 13.34 / 14.84 | 15.24 / 16.44 | 10.91 / 11.46 | 21.04 / 22.18 |
+| package-calls 3D | 4.08 / 4.94 | 12.20 / 12.62 | 13.61 / 13.83 | 10.59 / 10.97 | 20.69 / 20.97 |
+| package-selected 2D | 5.07 / 5.83 | 15.26 / 17.25 | 15.89 / 17.23 | 12.07 / 12.59 | 33.04 / 38.19 |
+| package-selected 3D | 5.28 / 5.39 | 13.66 / 14.30 | 14.29 / 14.73 | 12.10 / 12.61 | 29.24 / 29.68 |
+| everything-calls 2D (not judged) | 20.61 / 21.39 | 17.79 / 20.17 | 15.57 / 17.17 | 63.90 / 64.68 | 58.73 / 60.52 |
+| everything-calls 3D (not judged) | 20.18 / 20.88 | 16.09 / 16.40 | 14.18 / 14.87 | 65.45 / 66.89 | 59.38 / 60.73 |
+| everything-selected 2D (not judged) | 21.52 / 22.41 | 22.46 / 26.03 | 16.12 / 18.05 | 66.28 / 67.21 | 59.72 / 62.19 |
+| everything-selected 3D (not judged) | 22.60 / 23.36 | 17.16 / 18.27 | 16.38 / 16.90 | 67.45 / 68.44 | 60.75 / 61.42 |
+| search 2D | 3.78 / 6.50 | 2.03 / 2.23 | 2.01 / 2.56 | 11.57 / 13.51 | 8.34 / 12.74 |
+
+| State, view: p50 / p95 of `total`, X11, 1 run (ms) | x/tools | sqlite | libc | std | cmd |
+| --- | --- | --- | --- | --- | --- |
+| overview-imports 2D | 2.88 / 3.67 | 1.12 / 2.99 | 1.07 / 1.63 | 4.76 / 6.03 | 3.49 / 4.45 |
+| overview-imports 3D | 2.49 / 2.88 | 0.99 / 1.04 | 1.01 / 1.37 | 4.32 / 4.67 | 3.29 / 3.31 |
+| overview-calls 2D | 2.95 / 3.22 | 1.13 / 1.92 | 1.22 / 1.73 | 5.27 / 6.15 | 3.53 / 3.70 |
+| overview-calls 3D | 2.61 / 2.66 | 0.99 / 1.04 | 1.03 / 1.55 | 4.87 / 5.36 | 3.41 / 3.89 |
+| overview-calls-all 2D | 3.70 / 4.32 | 1.19 / 1.24 | 1.10 / 1.50 | 5.31 / 6.11 | 4.07 / 4.89 |
+| overview-calls-all 3D | 3.33 / 3.40 | 1.02 / 1.08 | 1.04 / 1.43 | 4.95 / 5.60 | 3.94 / 4.66 |
+| package-calls 2D | 4.42 / 4.97 | 13.58 / 15.13 | 15.16 / 16.69 | 11.09 / 11.89 | 21.04 / 22.18 |
+| package-calls 3D | 4.04 / 4.23 | 12.06 / 12.51 | 13.65 / 14.67 | 10.59 / 10.77 | 20.74 / 20.96 |
+| package-selected 2D | 5.14 / 6.07 | 15.31 / 17.28 | 15.51 / 16.84 | 12.10 / 13.05 | 33.11 / 37.67 |
+| package-selected 3D | 5.36 / 6.94 | 13.63 / 14.14 | 14.19 / 14.75 | 12.08 / 12.28 | 29.37 / 29.77 |
+| everything-calls 2D (not judged) | 20.71 / 22.25 | 17.68 / 20.02 | 15.36 / 17.07 | 63.95 / 66.01 | 58.85 / 60.96 |
+| everything-calls 3D (not judged) | 20.30 / 21.03 | 16.09 / 16.96 | 14.21 / 15.26 | 66.34 / 68.28 | 59.30 / 59.93 |
+| everything-selected 2D (not judged) | 21.41 / 22.27 | 22.30 / 25.97 | 16.13 / 17.93 | 66.92 / 68.56 | 59.79 / 61.70 |
+| everything-selected 3D (not judged) | 22.52 / 23.29 | 17.29 / 18.44 | 16.34 / 17.23 | 67.66 / 68.98 | 60.41 / 61.13 |
+| search 2D | 3.79 / 6.68 | 1.98 / 2.08 | 1.99 / 2.59 | 11.91 / 13.98 | 8.28 / 12.78 |
+
+Each state is entered by one change and measured over 60 frames in which the pointer visits a 10 x 6 grid. The overviews (`overview-*`) are cheap: p95 of at most 6.15 ms on every snapshot, in both views and on both platforms. The states with an expanded package (`package-calls`, `package-selected`) are not: they draw 753 boxes on x/tools and 2,942 on std, but 3,921 on sqlite, 5,167 on libc, and 6,300 on cmd, and their frame time follows. Of the judged states those with a p95 over 8 ms are these, with their dominant sections (the largest p95 after `total`, and the largest among the parts that contain no other):
+
+| Snapshot | State, view | p95 of `total`, Wayland (X11) | Largest section after `total`, Wayland (p95) | Largest part that contains no other (p95) |
+| --- | --- | --- | --- | --- |
+| sqlite | package-calls 2D | 14.84 (15.13) | draw 12.78 | boxes 9.83 |
+| sqlite | package-calls 3D | 12.62 (12.51) | draw 11.50 | boxes 8.36 |
+| sqlite | package-selected 2D | 17.25 (17.28) | draw 12.52 | boxes 9.72 |
+| sqlite | package-selected 3D | 14.30 (14.14) | draw 11.64 | boxes 8.53 |
+| libc | package-calls 2D | 16.44 (16.69) | draw 13.92 | boxes 12.14 |
+| libc | package-calls 3D | 13.83 (14.67) | draw 12.78 | boxes 10.87 |
+| libc | package-selected 2D | 17.23 (16.84) | draw 13.76 | boxes 11.97 |
+| libc | package-selected 3D | 14.73 (14.75) | draw 13.14 | boxes 11.19 |
+| std | package-calls 2D | 11.46 (11.89) | draw 8.98 | boxes 6.70 |
+| std | package-calls 3D | 10.97 (10.77) | draw 9.17 | boxes 6.56 |
+| std | package-selected 2D | 12.59 (13.05) | draw 9.29 | boxes 6.91 |
+| std | package-selected 3D | 12.61 (12.28) | draw 9.38 | boxes 6.91 |
+| std | search 2D | 13.51 (13.98) | ui 9.00 | ui 9.00 |
+| cmd | package-calls 2D | 22.18 (22.18) | draw 19.75 | boxes 13.80 |
+| cmd | package-calls 3D | 20.97 (20.96) | draw 19.23 | boxes 13.24 |
+| cmd | package-selected 2D | 38.19 (37.67) | draw 21.91 | boxes 16.09 |
+| cmd | package-selected 3D | 29.68 (29.77) | draw 19.30 | boxes 13.46 |
+| cmd | search 2D | 12.74 (12.78) | ui 9.20 | ui 9.20 |
+
+`draw` holds `boxes` and `lines`, so it is always the largest section after `total`; inside it the boxes cost more than the lines. The one state not dominated by `draw` is `search` on std and cmd, whose typing frames cost `ui` (Dear ImGui's new frame, the panels, and its render) 9.00 and 9.20 ms at p95. The states with every box expanded, which no control of the program reaches and which are recorded and not judged, are all dominated by `draw` (the boxes first), with p95 values like these:
+
+| Snapshot | p95 of `total` of everything-calls and everything-selected, 2D and 3D, both platforms (ms) | Largest section after `total` |
+| --- | --- | --- |
+| x/tools | 20.88 to 23.36 | draw |
+| sqlite | 16.40 to 26.03 | draw |
+| libc | 14.87 to 18.05 | draw |
+| std | 64.68 to 68.98 | draw |
+| cmd | 59.93 to 62.19 | draw |
+
+- **Changes and the search** (the time of the change plus the time of the first frame after it, in milliseconds, Wayland median and X11 in parentheses; the search runs `graph.search` once for each of five queries, with the panel's limit of 50 and all kinds).
+
+| Change, view: ms of the change plus ms of the first frame after it, Wayland median (X11) | x/tools | sqlite | libc | std | cmd |
+| --- | --- | --- | --- | --- | --- |
+| kind-calls 2D | 9.94 (10.36) | 18.26 (18.24) | 9.11 (8.94) | 31.17 (30.68) | 53.92 (53.47) |
+| kind-calls 3D | 9.46 (9.47) | 18.37 (18.24) | 8.96 (9.43) | 30.22 (30.98) | 53.75 (53.71) |
+| mode-all 2D | 3.67 (3.99) | 1.30 (1.26) | 1.39 (1.44) | 5.40 (7.30) | 4.36 (4.21) |
+| mode-all 3D | 3.42 (3.41) | 1.23 (1.30) | 1.22 (1.21) | 4.95 (5.16) | 4.02 (4.11) |
+| expand-package 2D | 11.00 (11.70) | 19.30 (19.13) | 17.45 (17.71) | 33.40 (33.95) | 51.79 (50.80) |
+| expand-package 3D | 10.56 (10.53) | 18.76 (18.54) | 16.96 (16.73) | 33.84 (33.30) | 50.85 (50.89) |
+| select-declaration 2D | 12.16 (12.14) | 15.76 (15.33) | 15.07 (15.67) | 13.99 (13.68) | 34.28 (35.40) |
+| select-declaration 3D | 12.24 (12.06) | 14.89 (14.90) | 15.05 (14.94) | 13.27 (13.43) | 33.43 (33.19) |
+| kind-imports 2D | 4.63 (5.10) | 1.61 (1.51) | 1.56 (1.53) | 6.54 (6.69) | 6.02 (5.86) |
+| kind-imports 3D | 5.40 (4.48) | 1.57 (1.49) | 1.53 (1.62) | 6.46 (7.05) | 5.97 (5.87) |
+| expand-everything 2D (not judged) | 25.23 (25.43) | 22.38 (22.46) | 17.27 (17.65) | 82.52 (84.61) | 78.50 (78.14) |
+| expand-everything 3D (not judged) | 25.06 (25.49) | 22.52 (22.16) | 17.50 (17.22) | 86.17 (83.78) | 80.25 (80.22) |
+| select-subject 2D (not judged) | 22.44 (22.19) | 22.58 (22.01) | 15.50 (15.76) | 71.39 (71.19) | 66.08 (65.92) |
+| select-subject 3D (not judged) | 24.27 (24.07) | 19.10 (19.08) | 16.71 (16.59) | 72.46 (73.37) | 67.18 (67.31) |
+| collapse-everything 2D (not judged) | 11.60 (11.47) | 19.59 (19.00) | 9.85 (9.41) | 32.76 (33.35) | 57.48 (58.06) |
+| collapse-everything 3D (not judged) | 11.86 (11.64) | 19.28 (20.23) | 9.75 (10.21) | 33.41 (33.14) | 57.87 (57.41) |
+| reset 2D (not judged) | 5.14 (4.51) | 3.26 (2.68) | 3.08 (2.89) | 8.65 (6.99) | 6.09 (5.47) |
+| reset 3D (not judged) | 2.61 (2.52) | 1.18 (1.17) | 1.08 (1.16) | 4.30 (4.71) | 3.30 (3.34) |
+
+| Snapshot | The five queries | Wayland median of each query, range (ms) | X11 (ms) | Slowest on Wayland |
+| --- | --- | --- | --- | --- |
+| x/tools | `s`, `ss`, `ssa`, `expr0`, `zzzzzz` | 1.10 to 3.32 | 1.04 to 3.31 | `ssa` 3.32 |
+| sqlite | `s`, `sq`, `sqlite3`, `query`, `zzzzzz` | 0.55 to 2.56 | 0.58 to 2.49 | `query` 2.56 |
+| libc | `l`, `li`, `libc`, `_do_glob`, `zzzzzz` | 1.00 to 1.79 | 1.17 to 1.84 | `zzzzzz` 1.79 |
+| std | `r`, `ru`, `runtime`, `builtin`, `zzzzzz` | 3.23 to 9.04 | 3.13 to 8.93 | `ru` 9.04 |
+| cmd | `s`, `ss`, `ssa`, `exprCheckPtr`, `zzzzzz` | 4.81 to 9.45 | 4.86 to 9.39 | `zzzzzz` 9.45 |
+
+The judged changes cost at most 53.92 ms (cmd, `kind-calls`, 2D); the ones that the verdict does not judge (`expand-everything`, `select-subject`, `collapse-everything`, and `reset`) cost 1.08 to 86.17 ms as Wayland medians. A search takes 0.55 to 9.45 ms.
+
+- **The viewer's memory** (the maximum resident set of the whole run, from GNU time -v). A run of the calls fixture with `--frames 30` already needs 133.6 to 134.1 MiB on Wayland (GLFW, Mesa, raylib, and Dear ImGui, with a snapshot of a few records), so most of the viewer's 154 to 183 MiB is not the snapshot's.
+
+| Snapshot | Viewer's maximum resident set, Wayland, 3 runs (MiB) | X11, 1 run (MiB) | Throwaway program, load, build, layouts, state (MiB) |
+| --- | --- | --- | --- |
+| x/tools | 156 to 157 | 106 | 15.2 |
+| sqlite | 156 to 159 | 105 | 19.6 |
+| libc | 154 to 154 | 102 | 11.8 |
+| std | 175 to 176 | 125 | 37.9 |
+| cmd | 182 to 183 | 132 | 59.2 |
+
+- **The platforms.** X11 against Wayland on the 55 judged states: the p95 of `total` is within -0.71 to 1.55 ms of the Wayland median (X11 is slower in 34 states, faster in 20, and equal in 1), and the two platforms agree about every target.
+- **The `-o:speed` build** of the viewer (outside the repository; one bench run on Wayland on each snapshot, which the plan asked for on x/tools and std, and the stage that added sqlite, libc, and cmd ran after the runs above had shown misses on them, only so that each miss has its result). Its p95 of `total` over the default build's median is 0.27 to 1.09 on the 55 judged states. For the misses on Wayland:
+
+| Snapshot | Judged state, view, Wayland, that missed the target | p95 of `total`, default build (median of 3) | -o:speed build (1 run) | Ratio |
+| --- | --- | --- | --- | --- |
+| sqlite | package-selected 2D | 17.25 | 13.00 | 0.75 |
+| libc | package-selected 2D | 17.23 | 15.61 | 0.91 |
+| cmd | package-calls 2D | 22.18 | 20.50 | 0.92 |
+| cmd | package-calls 3D | 20.97 | 16.49 | 0.79 |
+| cmd | package-selected 2D | 38.19 | 28.10 | 0.74 |
+| cmd | package-selected 3D | 29.68 | 21.77 | 0.73 |
+
+  So the optimization of the compiled Odin code alone would bring sqlite's and libc's `package-selected` and cmd's 3D `package-calls` under 16.7 ms in these single runs, and would leave cmd's three others over it. It does not touch the boxes: in cmd's `package-selected` 2D the boxes cost a p95 of 17.03 ms with `-o:speed` against 16.09 ms with the default build, while the lines fall from 6.50 to 3.75 ms and the names from 11.03 to 6.08 ms. The time of the boxes does not depend on the optimization of the Odin code, which hands the same boxes to raylib and the driver in both builds.
+- **Frame times of the first two phases.** Phase 2 measured the mean frame time of `open` on x/tools over 300 frames at 1280 x 800 without vsync: 2.39 ms in 2D and 2.07 ms in 3D on Wayland, and Phase 3, on a load average of 24 to 27 with another job, 7.46 to 7.69 and 6.53 to 7.17 ms for its own program. The same runs with this program (`view <x/tools> --frames 300`, and with `--view 3d`, 3 runs each on Wayland, in the default state) give these means; the means are about 1.3 times Phase 2's, the ratio that Phase 3 found by running both programs side by side. The load average was 1.10 to 1.18 during these runs.
+
+| View | The three runs (ms) | Range (ms) |
+| --- | --- | --- |
+| 2D | 3.06 / 3.02 / 3.09 | 3.02 to 3.09 |
+| 3D | 2.58 / 2.66 / 2.64 | 2.58 to 2.66 |
+
+  The bench's mean frame time over its whole run, with the states that expand every box in it and 15 screenshot frames, is 9.78 to 9.85 ms on x/tools, 10.45 to 10.62 on sqlite, 10.05 to 10.12 on libc, 24.74 to 24.97 on std, and 26.77 to 27.12 on cmd (Phase 3's mean of its `calls` script on x/tools, 38.79 ms, is of another script on a load of 24 to 27).
+- **The verdict**, under the owner's targets of 2026-12-02 (decision Q2 A): the states a user reaches (`overview-imports`, `overview-calls`, `overview-calls-all`, `package-calls`, `package-selected`, and `search`) have a p95 of `total` of at most 16.7 ms, as the median over the 3 Wayland runs and in the X11 run, in 2D and 3D, on every snapshot; the changes a user makes (`kind-calls`, `mode-all`, `expand-package`, `select-declaration`, `kind-imports`, and the search queries) take at most 100 ms including the first frame after them; `everything-calls`, `everything-selected`, `expand-everything`, `select-subject`, and `collapse-everything` are recorded and not judged. Of the 260 values judged (110 states, 100 changes, 50 search queries), 248 are within their target and **12 are missed**, all of them states:
+
+| Snapshot | State, view | p95 of `total`, Wayland (X11) | Largest section after `total`, and largest part | Next parts of 1.5 ms or more (p95) |
+| --- | --- | --- | --- | --- |
+| sqlite | `package-selected` 2D | 17.25 (17.28) | `draw` 12.52, `boxes` 9.72 | `swap` 3.77, `lines` 3.00, `labels` 1.67 |
+| libc | `package-selected` 2D | 17.23 (16.84) | `draw` 13.76, `boxes` 11.97 | `swap` 3.36, `lines` 1.84 |
+| cmd | `package-calls` 2D | 22.18 (22.18) | `draw` 19.75, `boxes` 13.80 | `lines` 5.70 |
+| cmd | `package-calls` 3D | 20.97 (20.96) | `draw` 19.23, `boxes` 13.24 | `lines` 5.98 |
+| cmd | `package-selected` 2D | 38.19 (37.67) | `draw` 21.91, `boxes` 16.09 | `labels` 11.03, `swap` 7.13, `lines` 6.50 |
+| cmd | `package-selected` 3D | 29.68 (29.77) | `draw` 19.30, `boxes` 13.46 | `labels` 9.20, `lines` 5.86 |
+
+  The boxes come first in every row; in cmd's `package-selected` the names (194 in 2D, 118 in 3D) come second. The three runs on Wayland agree (sqlite `package-selected` 2D: p95 of 17.13, 17.25, and 17.56 ms; cmd: 38.19, 42.39, and 37.31), and no run was LOADED. Every change and every search is far inside 100 ms. x/tools and std meet every target. Under the plan a miss is what lets a phase of optimization enter; this phase makes none, and reports these misses to the plan.
+- **Whether the layout stays readable** (§12 question 3). The 40 screenshots of the first Wayland run of x/tools, sqlite, std, and cmd (`overview-imports`, `overview-calls`, `package-calls`, `package-selected`, and `everything-calls`, in 2D and 3D) were read, and a judgment of each is in the plan directory. The boxes of the packages and the directories stay visible and named in every overview, up to 24,264 nodes (92 names drawn on x/tools, 128 on std, 89 on cmd), and where the lines are dense (std, cmd) the packages stay readable and the lines are not traceable one by one in the middle. The declarations do not: at the fitted overview a unit is 0.68 pixels, and 90.2 % of x/tools', 98.5 % of std's, and 98.2 % of cmd's declarations and methods of the module are under 8 pixels across, so an expanded package is a field of tiles with 14 to 127 names, covered by the lines of the mode `all`, in every `package-calls` picture. Names come with a selection: 70 to 207 names are drawn in `package-selected`, readable up to a few dozen callees (x/tools, std) and not at 217 (sqlite) or 2,042 (cmd), where the names pile up. The states with every box expanded are hairballs at every size. The 3D view reads like the 2D one at the overview, better where the import layers are many, and draws names for the large boxes only (11 to 37).
+
+| Snapshot | Boxes of the module | Count | Smaller side under 2 px | under 4 px | under 8 px |
+| --- | --- | --- | --- | --- | --- |
+| x/tools | package | 215 | 0.9 % | 7.4 % | 20.0 % |
+| x/tools | declaration and method | 5,057 | 0.2 % | 4.8 % | 90.2 % |
+| sqlite | package | 13 | 0.0 % | 0.0 % | 0.0 % |
+| sqlite | declaration and method | 4,605 | 0.0 % | 0.1 % | 8.5 % |
+| libc | package | 30 | 0.0 % | 96.7 % | 96.7 % |
+| libc | declaration and method | 5,176 | 0.0 % | 1.5 % | 3.5 % |
+| std | package | 353 | 6.8 % | 14.7 % | 37.7 % |
+| std | declaration and method | 23,798 | 30.7 % | 92.3 % | 98.5 % |
+| cmd | package | 192 | 4.2 % | 8.3 % | 25.5 % |
+| cmd | declaration and method | 18,042 | 5.6 % | 62.7 % | 98.2 % |
+
+- **What the numbers do not say.** One run on X11 and one `-o:speed` run per snapshot are single values. The sections are those of `app_frame`; below `draw` there is no profile, so the share of raylib and of the driver in `boxes` is not separated from the program's. The owner's hands-on check of the interactive path is not part of these measurements.
+- **Changes of method.** They were made before the numbers were read, except the first, which only adds runs. (1) The `-o:speed` bench of sqlite, libc, and cmd was added after the runs of the verdict showed misses on them (above). (2) The rule that a windowed run overtaken by the load is repeated was written into the script before the first run, and never applied. (3) For the changes and the queries, whose value the targets give no statistic for, the median over the runs of a platform is judged, as for the states, and a single run over the target whose median is under it would be listed as a note (there is none). (4) The env-gated tests ran in two forms, the whole package and only the real-snapshot tests, because the first shares the processors with the package's other tests.
+
 ### Phase 5 — Future Extensions
 
 - Structural differences between two commits.
