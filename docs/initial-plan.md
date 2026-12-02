@@ -1049,6 +1049,153 @@ The judged changes cost at most 53.92 ms (cmd, `kind-calls`, 2D); the ones that 
 - **What remains in cmd `package-selected`, and what this part does not say.** At C5 the 18.88 ms of cmd `package-selected` 2D in its second run are 10.81 ms of `draw` (7.15 of `boxes`, which are the 24 vertices of each of the 6,300 outlines, and 3.53 of `lines`, which are the 66,672 vertices of the 33,336 lines; rlgl's retained draw, `rlDrawVertexArray`, draws triangles only, so neither can be kept on the GPU through it) and 6.23 ms of `labels`, which V5 halved and did not remove. No pixel-identical program that was measured goes below these, and the visible options of the question leave this state alone. Culling the boxes and the lines that lie outside the view is a change that would leave the pictures as they are and was not tried or measured here. The numbers are one run of each program (two for C5 and for the options), p95 over the 60 frames of a state, on a machine that was shared with other sessions' jobs (the runs that count were not LOADED); C5's `package-calls` 2D shows a difference of 2.84 ms between its two runs, so a difference of that size between two programs is within the noise of one run. The split timers perturb the program they time a little (they read the clock about a dozen times in a frame). V3 depends on rlgl's default shader and on the order of its draw calls, which the pictures check and a change of raylib could break.
 - **Changes of method.** They were made before any variant was judged by the rule. (1) The first trial of the split timers read the clock around each `MeasureText` call and each `dash_segments` call, which made the labels 17.17 ms in cmd `package-selected` 2D against 10.93; the clock is now read around whole loops, the dashes are computed in a pass of their own, and nothing of that trial is used. (2) An earlier trial of V0 on a loaded machine gave a p95 of `boxes` 16.7 % above phase 5's median in libc and was repeated, as the criterion says; the full run in which V0 agrees at once is the one that counts. (3) V5 holds both the grid and the cached widths, because the split timers show both the placement and the candidates large in cmd `package-selected`. (4) "The 12 miss states" are applied as the six states of this part on Wayland. (5) The second runs of C5 and of the options were added after the first full run, for the reason given above; they change no verdict.
 
+*Measurements after the optimization.* This part measures again with the program of phases 7 and 8 (commit b090fad: the faces of the boxes kept in a vertex array on the GPU, the outlines and the lines handed to rlgl as direct vertices with the lines computed once for each state of the view, and the labels placed through a grid with each name measured once), by the method of the part *Measurements.* and against its unchanged targets, and it changes no file of the repository but this document. The runs were made on 2026-12-02 on the machine and in the Wayland session of the parts above (16 processors, raylib 6.2 through Mesa 26.3.1 on the Radeon 680M, a 1280 x 800 window on a 1920 x 1200 display), with the programs built from the committed tree by the commands of [development.md](development.md#build), Go 1.27.3, Odin dev-2026-11, and no network. The scripts, the logs, the tables, and the screenshots are in the plan directory of this work, not in the repository. The two parts above stay as they are, and every comparison below with a number of theirs is descriptive, not a criterion.
+
+- **What was run.** The six snapshots were scanned again with these programs and are byte for byte the files of phase 5. Then `view <snapshot> --script bench --out-dir <dir> --max-seconds 900` under `timeout 1200` and GNU time -v, 3 runs on Wayland and 1 on X11 on each of x/tools, sqlite, libc, std, and cmd, in rounds as in phase 5, and `view <x/tools> --frames 300` in 2D and 3D, 3 runs each. The scripts smoke, pick, tour, and calls on x/tools, panel on `fixtures/snapshots/golden/basic.jsonl`, and calls on `fixtures/snapshots/golden/calls.jsonl` (also on X11) were run with the program of 40c0771 (before the optimization, built from `git archive` in the plan directory) and with this one, to compare their screenshots. The analyzer, the read, build, and layout steps, the env-gated tests, and the `-o:speed` builds of phase 5 were not run: phases 7 and 8 changed only `core/renderer`, a comment of `core/yggdra/app.odin`, and `docs/core.md`, which the analyzer, the reader, the graph, the layout, and `core/view` do not use. The whole run took about 4 minutes.
+- **The load.** The gate is phase 5's: before every timed run, wait until the 1-minute load average is below 2.0, and call the run LOADED when the gate was not reached or the load at its start or end was 2.0 or more. It polled up to 60 times, 30 s apart (phase 5 polled 30 times, and phase 8 used 60 as well; the limit is the method, not the length of the wait), and no run needed it: the gate was reached at once every time. No run was LOADED, none was made again (phase 5's rule for a run that the load overtakes was never applied), and each log starts and ends with `nproc` (16) and `/proc/loadavg`. Every run exited 0 with no `WARNING` line but GLFW's error 65548 (3 lines on Wayland, none on X11), and none of the lines that say that the faces cannot be kept on the GPU.
+
+| Runs | Count | Load average at the start | Load average at the end | Longest wait for the gate (s) | LOADED |
+| --- | --- | --- | --- | --- | --- |
+| Bench, Wayland | 15 | 0.23 to 1.10 | 0.29 to 1.27 | 0 | 0 |
+| Bench, X11 | 5 | 1.15 to 1.27 | 1.11 to 1.23 | 0 | 0 |
+| `--frames 300`, Wayland | 6 | 1.10 to 1.11 | 1.10 to 1.11 | 0 | 0 |
+| Memory check, Wayland | 2 | 0.23 to 0.23 | 0.23 to 0.23 | 0 | 0 |
+
+- **The verdict**, under the owner's targets of decision Q2 A, with the rules of phase 5's `summary.py` unchanged (a state: the median over the 3 Wayland runs, and the X11 run, of the p95 of `total` at most 16.7 ms; a change: `ms` plus `first_frame_ms` at most 100 ms; a search query at most 100 ms; `everything-calls`, `everything-selected`, `expand-everything`, `select-subject`, `collapse-everything`, and `reset` recorded and not judged). Of the 260 values judged (110 states, 100 changes, 50 search queries), 258 are within their target and **2 are missed**, both of them one of phase 5's 12 misses, cmd `package-selected` in 2D on Wayland and on X11, so by decision Q7 A they are known misses. There is no regression: no value that met its target in phase 5 misses now, no change takes more than 100 ms, and so there is no borderline case either.
+
+| Snapshot | State, view | Class | p95 of `total` now, Wayland median of 3 (X11) | The three Wayland runs now | Phase 5, Wayland (X11) | Now, Wayland: `boxes` / `lines` / `labels` / `swap` (p95) |
+| --- | --- | --- | --- | --- | --- | --- |
+| cmd | `package-selected` 2D | known miss | 19.68 (18.96) | 19.68 / 18.68 / 30.92 | 38.19 (37.67) | 7.41 / 3.73 / 7.38 / 0.39 |
+
+- **The 12 former misses, before and after.** They are six states on two platforms. Ten of the 12 meet the target now. The table gives the p95 of `total` in phase 5 (median of its runs), in phase 6's two runs of C5 (the combination that phases 7 and 8 implemented, Wayland only, one run each), and now (the median of the three Wayland runs, then the three runs; the X11 run).
+
+| Snapshot | State, view | Platform | Phase 5 | C5 run 1 (phase 6) | C5 run 2 (phase 6) | Now | The Wayland runs now | At most 16.7 ms now |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite | `package-selected` 2D | Wayland | 17.25 | 11.23 | 8.88 | 8.58 | 8.17 / 8.58 / 11.84 | yes |
+| sqlite | `package-selected` 2D | X11 | 17.28 | - | - | 8.67 | 8.67 | yes |
+| libc | `package-selected` 2D | Wayland | 17.23 | 7.81 | 8.65 | 10.92 | 11.33 / 10.92 / 8.59 | yes |
+| libc | `package-selected` 2D | X11 | 16.84 | - | - | 9.97 | 9.97 | yes |
+| cmd | `package-calls` 2D | Wayland | 22.18 | 15.70 | 12.86 | 11.94 | 11.46 / 11.94 / 12.89 | yes |
+| cmd | `package-calls` 2D | X11 | 22.18 | - | - | 11.77 | 11.77 | yes |
+| cmd | `package-calls` 3D | Wayland | 20.97 | 10.81 | 10.77 | 10.94 | 10.91 / 10.94 / 11.46 | yes |
+| cmd | `package-calls` 3D | X11 | 20.96 | - | - | 10.77 | 10.77 | yes |
+| cmd | `package-selected` 2D | Wayland | 38.19 | 19.24 | 18.88 | 19.68 | 19.68 / 18.68 / 30.92 | no |
+| cmd | `package-selected` 2D | X11 | 37.67 | - | - | 18.96 | 18.96 | no |
+| cmd | `package-selected` 3D | Wayland | 29.68 | 16.16 | 16.12 | 16.35 | 16.33 / 16.35 / 17.17 | yes |
+| cmd | `package-selected` 3D | X11 | 29.77 | - | - | 16.34 | 16.34 | yes |
+
+  The sections of the same 12, p95 in ms, as phase 5 / C5 run 1 / C5 run 2 / now (a `-` where phase 6 made no run):
+
+| Snapshot | State, view | Platform | `boxes` | `lines` | `labels` | `swap` |
+| --- | --- | --- | --- | --- | --- | --- |
+| sqlite | `package-selected` 2D | Wayland | 9.72 / 5.06 / 4.29 / 4.13 | 3.00 / 2.45 / 1.94 / 1.83 | 1.67 / 1.87 / 1.59 / 1.44 | 3.77 / 0.30 / 0.30 / 0.29 |
+| sqlite | `package-selected` 2D | X11 | 9.67 / - / - / 4.19 | 2.95 / - / - / 1.86 | 1.65 / - / - / 1.47 | 4.13 / - / - / 0.24 |
+| libc | `package-selected` 2D | Wayland | 11.97 / 5.25 / 5.75 / 7.22 | 1.84 / 1.02 / 1.05 / 1.24 | 0.69 / 0.62 / 0.67 / 0.79 | 3.36 / 0.16 / 0.36 / 0.32 |
+| libc | `package-selected` 2D | X11 | 13.04 / - / - / 6.78 | 1.85 / - / - / 1.37 | 0.70 / - / - / 0.95 | 2.91 / - / - / 0.25 |
+| cmd | `package-calls` 2D | Wayland | 13.80 / 8.49 / 7.39 / 6.75 | 5.70 / 4.51 / 3.51 / 3.42 | 1.23 / 1.51 / 1.25 / 1.17 | 0.42 / 1.22 / 0.37 / 0.31 |
+| cmd | `package-calls` 2D | X11 | 14.23 / - / - / 6.39 | 5.90 / - / - / 3.30 | 1.24 / - / - / 1.19 | 0.32 / - / - / 0.44 |
+| cmd | `package-calls` 3D | Wayland | 13.24 / 6.01 / 5.92 / 5.98 | 5.98 / 3.12 / 3.10 / 3.30 | 0.97 / 0.89 / 0.89 / 0.90 | 0.22 / 0.23 / 0.26 / 0.28 |
+| cmd | `package-calls` 3D | X11 | 13.05 / - / - / 5.97 | 6.07 / - / - / 3.11 | 0.98 / - / - / 0.89 | 0.32 / - / - / 0.26 |
+| cmd | `package-selected` 2D | Wayland | 16.09 / 7.31 / 7.15 / 7.41 | 6.50 / 3.72 / 3.53 / 3.73 | 11.03 / 6.92 / 6.23 / 7.38 | 7.13 / 0.27 / 0.34 / 0.39 |
+| cmd | `package-selected` 2D | X11 | 16.50 / - / - / 7.05 | 6.76 / - / - / 3.57 | 11.19 / - / - / 6.45 | 7.51 / - / - / 0.37 |
+| cmd | `package-selected` 3D | Wayland | 13.46 / 6.81 / 6.30 / 6.40 | 5.86 / 3.18 / 3.15 / 3.20 | 9.20 / 4.85 / 4.82 / 4.84 | 0.25 / 1.96 / 2.01 / 2.03 |
+| cmd | `package-selected` 3D | X11 | 13.42 / - / - / 6.61 | 5.97 / - / - / 3.18 | 9.19 / - / - / 4.94 | 0.33 / - / - / 1.89 |
+
+  The `swap` tail is gone: a former miss has a `swap` of at most 2.03 ms now (cmd `package-selected` 3D on Wayland; 1.89 on X11), against 7.13 ms in phase 5 (cmd `package-selected` 2D), and none is over 3 ms, so the tail is not a finding. cmd `package-selected` 3D is the one whose `swap` rose (0.25 ms in phase 5, 1.96 and 2.01 ms in phase 6's C5 runs, 2.03 now); this phase did not look for the cause.
+- **What remains in cmd `package-selected` 2D.** The median is 19.68 ms on Wayland and 18.96 ms on X11 against 16.7, and it is `boxes` (7.41 and 7.05 ms), `labels` (7.38 and 6.45), and `lines` (3.73 and 3.57) in that order. Phase 6's two C5 runs had 19.24 and 18.88 ms. The three Wayland runs are 19.68, 18.68, and 30.92 ms: the third is the same program in the same state, started at a load average of 1.07 and ended at 1.27, and each of its `boxes`, `lines`, and `labels` is larger than in the other two runs (11.81, 6.36, and 10.53 ms against 7.41, 3.73, and 7.38 ms in the run that gives the median). The median absorbs it; it shows how far one run of this state can be from another on this machine. cmd `package-selected` 3D meets the target by 0.35 ms on Wayland (16.35 ms) and by 0.36 ms on X11 (16.34 ms), with one Wayland run over it (16.33, 16.35, and 17.17 ms), which the verdict records as a note and not as a miss.
+- **Every judged state beside phase 5's.** Of the 110 states, 101 have a lower p95 than in phase 5, 1 has the same, and 8 have a higher one, by 0.81 ms at most (libc `overview-imports` 3D on Wayland), all of them states of at most 2.67 ms. The largest fall is 18.71 ms (cmd `package-selected` 2D on X11). The cell is the p95 of `total` now, and phase 5's in parentheses.
+
+| State, view: p95 of `total` now (phase 5), Wayland, median over 3 runs (ms) | x/tools | sqlite | libc | std | cmd |
+| --- | --- | --- | --- | --- | --- |
+| overview-imports 2D | 2.27 (3.73) | 1.43 (1.53) | 1.75 (1.75) | 3.73 (5.33) | 3.21 (4.29) |
+| overview-imports 3D | 1.97 (2.74) | 1.19 (1.18) | 1.91 (1.10) | 3.31 (4.44) | 2.51 (3.40) |
+| overview-calls 2D | 2.44 (3.03) | 1.39 (1.68) | 1.31 (1.86) | 4.05 (5.60) | 2.85 (4.10) |
+| overview-calls 3D | 1.73 (2.62) | 1.02 (1.30) | 1.11 (1.34) | 4.01 (4.93) | 2.34 (3.83) |
+| overview-calls-all 2D | 3.11 (4.58) | 1.23 (1.42) | 1.40 (1.49) | 4.37 (5.68) | 3.23 (4.67) |
+| overview-calls-all 3D | 3.17 (3.37) | 1.06 (1.75) | 1.03 (1.28) | 3.50 (4.99) | 3.39 (3.92) |
+| package-calls 2D | 4.04 (5.09) | 8.80 (14.84) | 11.16 (16.44) | 7.27 (11.46) | 11.94 (22.18) |
+| package-calls 3D | 2.98 (4.94) | 7.24 (12.62) | 7.12 (13.83) | 6.06 (10.97) | 10.94 (20.97) |
+| package-selected 2D | 5.03 (5.83) | 8.58 (17.25) | 10.92 (17.23) | 8.72 (12.59) | 19.68 (38.19) |
+| package-selected 3D | 4.41 (5.39) | 8.57 (14.30) | 8.88 (14.73) | 7.93 (12.61) | 16.35 (29.68) |
+| search 2D | 5.48 (6.50) | 2.32 (2.23) | 2.34 (2.56) | 12.40 (13.51) | 11.71 (12.74) |
+
+| State, view: p95 of `total` now (phase 5), X11, 1 run (ms) | x/tools | sqlite | libc | std | cmd |
+| --- | --- | --- | --- | --- | --- |
+| overview-imports 2D | 2.14 (3.67) | 1.15 (2.99) | 1.22 (1.63) | 3.60 (6.03) | 2.90 (4.45) |
+| overview-imports 3D | 1.90 (2.88) | 1.03 (1.04) | 1.01 (1.37) | 3.16 (4.67) | 2.94 (3.31) |
+| overview-calls 2D | 2.90 (3.22) | 1.39 (1.92) | 1.53 (1.73) | 4.73 (6.15) | 3.29 (3.70) |
+| overview-calls 3D | 2.67 (2.66) | 1.03 (1.04) | 2.11 (1.55) | 3.53 (5.36) | 2.55 (3.89) |
+| overview-calls-all 2D | 3.90 (4.32) | 1.25 (1.24) | 1.26 (1.50) | 4.99 (6.11) | 3.32 (4.89) |
+| overview-calls-all 3D | 2.47 (3.40) | 1.38 (1.08) | 1.01 (1.43) | 3.56 (5.60) | 3.73 (4.66) |
+| package-calls 2D | 4.88 (4.97) | 7.19 (15.13) | 9.24 (16.69) | 7.98 (11.89) | 11.77 (22.18) |
+| package-calls 3D | 2.66 (4.23) | 7.28 (12.51) | 7.08 (14.67) | 5.99 (10.77) | 10.77 (20.96) |
+| package-selected 2D | 4.79 (6.07) | 8.67 (17.28) | 9.97 (16.84) | 9.14 (13.05) | 18.96 (37.67) |
+| package-selected 3D | 4.79 (6.94) | 8.91 (14.14) | 8.06 (14.75) | 7.42 (12.28) | 16.34 (29.77) |
+| search 2D | 5.38 (6.68) | 2.49 (2.08) | 2.26 (2.59) | 12.74 (13.98) | 11.95 (12.78) |
+
+- **Changes and the search.** No judged change takes 100 ms or more: the largest is 56.54 ms (cmd `kind-calls` 3D on X11; on Wayland 54.70 ms in 2D, against phase 5's largest of 53.92 ms), and the slowest search query takes 10.04 ms (cmd `ss` on X11). The changes cost about what they did: their time is mostly the program's work on the graph and not the drawing (the `set_edge_kind` of `kind-calls` alone takes 47.10 ms on cmd in phase 5's table of the steps without a window). The second table is the search.
+
+| Change, view: ms of the change plus ms of the first frame after it, Wayland median now (phase 5) | x/tools | sqlite | libc | std | cmd |
+| --- | --- | --- | --- | --- | --- |
+| kind-calls 2D | 9.55 (9.94) | 18.49 (18.26) | 8.93 (9.11) | 30.55 (31.17) | 54.70 (53.92) |
+| kind-calls 3D | 8.98 (9.46) | 18.58 (18.37) | 8.93 (8.96) | 30.39 (30.22) | 53.98 (53.75) |
+| mode-all 2D | 3.50 (3.67) | 1.28 (1.30) | 1.24 (1.39) | 5.00 (5.40) | 4.21 (4.36) |
+| mode-all 3D | 3.08 (3.42) | 1.24 (1.23) | 1.19 (1.22) | 4.94 (4.95) | 3.96 (4.02) |
+| expand-package 2D | 10.55 (11.00) | 17.57 (19.30) | 14.65 (17.45) | 32.70 (33.40) | 49.07 (51.79) |
+| expand-package 3D | 10.42 (10.56) | 15.79 (18.76) | 12.64 (16.96) | 31.82 (33.84) | 47.00 (50.85) |
+| select-declaration 2D | 11.50 (12.16) | 12.80 (15.76) | 12.27 (15.07) | 11.84 (13.99) | 28.91 (34.28) |
+| select-declaration 3D | 11.54 (12.24) | 12.28 (14.89) | 11.31 (15.05) | 11.61 (13.27) | 25.92 (33.43) |
+| kind-imports 2D | 4.24 (4.63) | 1.55 (1.61) | 1.52 (1.56) | 6.21 (6.54) | 5.68 (6.02) |
+| kind-imports 3D | 3.90 (5.40) | 1.55 (1.57) | 1.57 (1.53) | 6.19 (6.46) | 5.75 (5.97) |
+
+| Snapshot | The five queries | Wayland median of each query, range now (phase 5) (ms) | X11, range now (phase 5) (ms) | Slowest on Wayland now (ms) |
+| --- | --- | --- | --- | --- |
+| x/tools | `s`, `ss`, `ssa`, `expr0`, `zzzzzz` | 1.05 to 3.28 (1.10 to 3.32) | 1.05 to 3.30 (1.04 to 3.31) | `ssa` 3.28 |
+| sqlite | `s`, `sq`, `sqlite3`, `query`, `zzzzzz` | 0.57 to 2.56 (0.55 to 2.56) | 0.55 to 2.58 (0.58 to 2.49) | `query` 2.56 |
+| libc | `l`, `li`, `libc`, `_do_glob`, `zzzzzz` | 0.99 to 1.80 (1.00 to 1.79) | 1.00 to 1.80 (1.17 to 1.84) | `zzzzzz` 1.80 |
+| std | `r`, `ru`, `runtime`, `builtin`, `zzzzzz` | 3.19 to 9.11 (3.23 to 9.04) | 3.30 to 9.51 (3.13 to 8.93) | `ru` 9.11 |
+| cmd | `s`, `ss`, `ssa`, `exprCheckPtr`, `zzzzzz` | 4.79 to 9.47 (4.81 to 9.45) | 5.40 to 10.04 (4.86 to 9.39) | `zzzzzz` 9.47 |
+
+- **`--frames 300`** on x/tools, the means of 300 frames in the default state without vsync, now and in phase 5: 1.89 to 1.99 ms in 2D and 1.65 to 1.73 ms in 3D, against phase 5's 3.02 to 3.09 and 2.58 to 2.66 ms, and below the 2.39 and 2.07 ms that phase 2 measured on a program without calls.
+
+| View | The three runs now (ms) | Range now (ms) | Phase 5's three runs (ms) | Phase 5's range (ms) |
+| --- | --- | --- | --- | --- |
+| 2D | 1.96 / 1.99 / 1.89 | 1.89 to 1.99 | 3.06 / 3.02 / 3.09 | 3.02 to 3.09 |
+| 3D | 1.72 / 1.65 / 1.73 | 1.65 to 1.73 | 2.58 / 2.66 / 2.64 | 2.58 to 2.66 |
+
+- **The screenshots.** No screenshot changed, so decisions Q6 A and Q7 A hold. All 300 screenshots of the 20 bench runs (15 for each) are byte-identical to phase 5's of the same snapshot and name (taken from its first Wayland run, which equals all its runs and both its platforms), X11 included, and all 69 screenshots of the scripts are byte-identical to those of the program of 40c0771. The boxes, lines, crosses, and names that the last frame of each of the 300 states drew, and the frames, equal phase 5's.
+
+| Snapshot | Wayland run 1 | Wayland run 2 | Wayland run 3 | X11 run 1 |
+| --- | --- | --- | --- | --- |
+| x/tools | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 |
+| sqlite | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 |
+| libc | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 |
+| std | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 |
+| cmd | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 |
+
+| Script and snapshot | Platform | Screenshots identical to the program of 40c0771's |
+| --- | --- | --- |
+| smoke on x/tools | Wayland | 9 of 9 |
+| pick on x/tools | Wayland | 6 of 6 |
+| tour on x/tools | Wayland | 7 of 7 |
+| calls on x/tools | Wayland | 10 of 10 |
+| panel on golden/basic.jsonl | Wayland | 17 of 17 |
+| calls on golden/calls.jsonl | Wayland | 10 of 10 |
+| calls on golden/calls.jsonl | X11 | 10 of 10 |
+
+- **The viewer's memory** (the maximum resident set of the whole run, GNU time -v; recorded, not judged) is larger than in phase 5 in every row. This phase did not look for the cause.
+
+| Snapshot | Viewer's maximum resident set now (phase 5), Wayland, 3 runs (MiB) | X11, 1 run (MiB) |
+| --- | --- | --- |
+| x/tools | 160 to 161 (156 to 157) | 109 (106) |
+| sqlite | 161 to 162 (156 to 159) | 111 (105) |
+| libc | 157 to 158 (154 to 154) | 105 (102) |
+| std | 188 to 189 (175 to 176) | 138 (125) |
+| cmd | 193 to 194 (182 to 183) | 143 (132) |
+
+- **What the numbers do not say.** One run on X11 is one value. Each p95 is that of 60 frames of a state, on a machine that other sessions share; in sqlite, libc, and cmd one Wayland run of `package-selected` 2D is far from the other two (sqlite: 8.17, 8.58, and 11.84 ms; libc: 11.33, 10.92, and 8.59 ms; cmd: 19.68, 18.68, and 30.92 ms), which the median absorbs, so the single runs of phase 6 (libc `package-selected` 2D at 7.81 and 8.65 ms against 10.92 ms now) and the Wayland medians here are not to be told apart by less than a few milliseconds. The same-window controls that the plan asked for in case of a regression (three more gated pairs of this program and the program of 40c0771) were not run, because the verdict lists none. The owner's hands-on check of the interactive path is not part of these measurements.
+- **Changes of method.** None to a target, a rule, or a number of runs. The gate polled up to 60 times, as above. A stage `shots` and a check of the screenshots and of the counts that the states drew (against phase 5's) were added to phase 5's script, and the classification of every miss (a known miss, or a regression, borderline or not) and the comparisons with phase 5's and phase 6's numbers were added to the summary beside phase 5's rules, after the runs were made; none changes a value of the verdict (the summary's first eight sections on phase 5's own tables are phase 5's `summary.txt` byte for byte, and its 260 judged values are the same).
+
 ### Phase 5 — Future Extensions
 
 - Structural differences between two commits.
