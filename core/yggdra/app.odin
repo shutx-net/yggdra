@@ -51,7 +51,7 @@ Frame_Section :: enum {
 	Camera, // the camera update and any framing, the camera for raylib, and the clip planes
 	Pick, // hovering and clicking in the view (view_pointer)
 	Draw, // from BeginDrawing to EndMode3D: the boxes and the lines and what else view_draw draws
-	Boxes, // inside Draw: the two loops of view_draw over the boxes
+	Boxes, // inside Draw: the faces of the shown boxes (made again when the view changed, and drawn) and their outlines
 	Lines, // inside Draw: the rest of view_draw (lines, dashes, crosses, the outline of the hovered box)
 	Labels, // view_draw_labels
 	Imgui, // impl_render, the draw of the panels

@@ -4,6 +4,7 @@ import "../graph"
 import "../layout"
 import "../view"
 import "core:math"
+import rl "vendor:raylib"
 
 // The geometry of the lines of a frame that is not a plain line between two anchors: the dashes of
 // an interface call, the shift that keeps it off a concrete line of the same pair, the cross of an
@@ -173,4 +174,128 @@ anchor_points :: proc(
 		anchors[i] = {box.center.x, height + EDGE_LIFT, box.center.z}
 	}
 	return anchors
+}
+
+// A piece of a line of a frame with its color: a solid line, a dash of a line of interface calls,
+// or one stroke of a cross.
+Cached_Segment :: struct {
+	from, to: [3]f32,
+	color:    rl.Color,
+}
+
+// The lines of a frame, made once for a state of the view and a meaning of the layout: the
+// segments in the order that they are drawn, and what the frame record says about them. The lines
+// that are not highlighted come first, so that the highlighted ones lie over them, then the
+// crosses of the unresolved calls.
+Lines_Cache :: struct {
+	valid:    bool,
+	key:      Draw_Key,
+	segments: [dynamic]Cached_Segment,
+	edges:    int, // the lines, of every kind and class: the frame record's drawn_edges
+	lines:    [view.Edge_Kind][graph.Call_Class]int, // the frame record's drawn_lines
+	crosses:  int, // the frame record's drawn_markers
+	markers:  [dynamic]i32, // the boxes that a cross is on: the frame record's markers
+}
+
+// Makes sure that the cache holds the lines of the view's state now, and returns whether it made
+// them again, which it does when the key is not the one that it holds. The lines are the same
+// whichever frame makes them: the colors follow the roles, the highlights, and the selection, which
+// the view's counters count, and the anchors follow the boxes that are shown.
+lines_cache_update :: proc(
+	r: ^Renderer,
+	s: ^view.State,
+	meaning: layout.Meaning,
+) -> (
+	remade: bool,
+) {
+	boxes := r.boxes[meaning]
+	key := draw_key_make(s, meaning, len(boxes))
+	c := &r.lines
+	if c.valid && c.key == key {
+		return false
+	}
+	clear(&c.segments)
+	clear(&c.markers)
+	c.edges = 0
+	c.lines = {}
+	c.crosses = 0
+	has_selection := s.selection.kind != .None
+
+	// The lines that are not highlighted come first, so that the highlighted ones lie over them. A
+	// line of the concrete calls and of the imports is solid. A line of the calls of a method of an
+	// interface is dashed and moved sideways, so that it never lies on a solid line between the same
+	// two boxes.
+	anchors := anchor_points(r, s, meaning, context.temp_allocator)
+	for line in collect_lines(r, s, context.temp_allocator) {
+		color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
+		if line.highlighted {
+			color = edge_highlight_color(s, int(line.aggregate))
+		}
+		from, to := anchors[line.from], anchors[line.to]
+		if line.class == .Interface {
+			from, to = shifted_line(from, to, SHIFT_AMOUNT)
+			for dash in dash_segments(from, to, context.temp_allocator) {
+				append(&c.segments, Cached_Segment{dash.from, dash.to, color})
+			}
+		} else {
+			append(&c.segments, Cached_Segment{from, to, color})
+		}
+		c.edges += 1
+		c.lines[s.edge_kind][line.class] += 1
+	}
+	// The crosses of unresolved calls lie on the tops of the boxes that make them.
+	for marker in collect_markers(r, s, context.temp_allocator) {
+		box := boxes[marker.box]
+		center := marker_point(box, anchors[marker.box].y)
+		for segment in marker_lines(center, marker_half(box)) {
+			for stroke in ([?]f32{-MARKER_STROKE, 0, MARKER_STROKE}) {
+				offset := [3]f32{stroke, 0, 0}
+				append(
+					&c.segments,
+					Cached_Segment {
+						segment.from + offset,
+						segment.to + offset,
+						COLOR_UNRESOLVED_MARK,
+					},
+				)
+			}
+		}
+		append(&c.markers, marker.box)
+		c.crosses += 1
+	}
+	c.valid = true
+	c.key = key
+	return true
+}
+
+// Sets what the frame record says of the lines, from the cache: the number of lines, by kind and
+// class, the number of crosses, and the boxes that they are on.
+lines_record :: proc(r: ^Renderer) {
+	c := &r.lines
+	r.frame.drawn_edges = c.edges
+	r.frame.drawn_lines = c.lines
+	r.frame.drawn_markers = c.crosses
+	clear(&r.frame.markers)
+	for box in c.markers {
+		append(&r.frame.markers, box)
+	}
+}
+
+// Puts the segments of the cache into the batch: one Begin and one End for all of them, the color
+// set when it changes, and two vertices for a segment.
+lines_emit :: proc(c: ^Lines_Cache) {
+	if len(c.segments) == 0 {
+		return
+	}
+	Begin(RL_LINES)
+	color: rl.Color
+	has_color := false
+	for segment in c.segments {
+		if !has_color || segment.color != color {
+			Color4ub(segment.color.r, segment.color.g, segment.color.b, segment.color.a)
+			color, has_color = segment.color, true
+		}
+		emit_line(segment.from, segment.to)
+	}
+	End()
 }

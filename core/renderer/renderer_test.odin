@@ -3728,3 +3728,703 @@ test_two_clicks_that_are_far_apart_or_far_between_are_no_double_click :: proc(t:
 	testing.expect_value(t, e.s.selection, view.Selection{.None, -1})
 	testing.expect_value(t, e.s.structure_version, before)
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4, phase 7: the faces of the boxes from a kept vertex array, the outlines, and the lines
+// from a cache. None of it needs a window: the vertices, the data of the vertex array, the segments
+// of the lines, and the keys are plain data, and the GPU only draws them (vertexcheck of the plan
+// directory compares them with raylib's, and the screenshots of the scripted runs with the frame
+// that drew them one by one).
+
+// A corner of a box as raylib's DrawCube and DrawCubeWires name it: -1 for center - size / 2 and
+// +1 for center + size / 2 on each axis.
+@(private = "file")
+Corner :: [3]i8
+
+// The vertices of DrawCube of raylib 6.2, a face after another: the 12 triangles of the front (z+),
+// back (z-), top (y+), bottom (y-), right (x+), and left (x-) faces, 3 vertices each, in the order of
+// the source. Written out here, apart from the code under test.
+@(private = "file")
+REFERENCE_FACES := [36]Corner {
+	// front
+	{-1, -1, +1},
+	{+1, -1, +1},
+	{-1, +1, +1},
+	{+1, +1, +1},
+	{-1, +1, +1},
+	{+1, -1, +1},
+	// back
+	{-1, -1, -1},
+	{-1, +1, -1},
+	{+1, -1, -1},
+	{+1, +1, -1},
+	{+1, -1, -1},
+	{-1, +1, -1},
+	// top
+	{-1, +1, -1},
+	{-1, +1, +1},
+	{+1, +1, +1},
+	{+1, +1, -1},
+	{-1, +1, -1},
+	{+1, +1, +1},
+	// bottom
+	{-1, -1, -1},
+	{+1, -1, +1},
+	{-1, -1, +1},
+	{+1, -1, -1},
+	{+1, -1, +1},
+	{-1, -1, -1},
+	// right
+	{+1, -1, -1},
+	{+1, +1, -1},
+	{+1, +1, +1},
+	{+1, -1, +1},
+	{+1, -1, -1},
+	{+1, +1, +1},
+	// left
+	{-1, -1, -1},
+	{-1, +1, +1},
+	{-1, +1, -1},
+	{-1, -1, +1},
+	{-1, +1, +1},
+	{-1, -1, -1},
+}
+
+// The vertices of DrawCubeWires of raylib 6.2: 12 lines of 2 vertices, the front square, the back
+// square, and the four edges between them (read from the disassembly of libraylib.so).
+@(private = "file")
+REFERENCE_OUTLINE := [24]Corner {
+	// front square
+	{-1, -1, +1},
+	{+1, -1, +1},
+	{+1, -1, +1},
+	{+1, +1, +1},
+	{+1, +1, +1},
+	{-1, +1, +1},
+	{-1, +1, +1},
+	{-1, -1, +1},
+	// back square
+	{-1, -1, -1},
+	{+1, -1, -1},
+	{+1, -1, -1},
+	{+1, +1, -1},
+	{+1, +1, -1},
+	{-1, +1, -1},
+	{-1, +1, -1},
+	{-1, -1, -1},
+	// the edges between them
+	{-1, +1, +1},
+	{-1, +1, -1},
+	{+1, +1, +1},
+	{+1, +1, -1},
+	{-1, -1, +1},
+	{-1, -1, -1},
+	{+1, -1, +1},
+	{+1, -1, -1},
+}
+
+// The vertex of a corner of the box at `center` with `size`, as the vertex of raylib's DrawCube is
+// once its matrix has moved it: f32 arithmetic, one rounding for each axis.
+@(private = "file")
+reference_vertex :: proc(center, size: [3]f32, corner: Corner) -> [3]f32 {
+	vertex: [3]f32
+	for axis in 0 ..< 3 {
+		half := size[axis] * 0.5
+		if corner[axis] < 0 {
+			vertex[axis] = center[axis] - half
+		} else {
+			vertex[axis] = center[axis] + half
+		}
+	}
+	return vertex
+}
+
+// The bits of a vertex, so that -0 and 0 are two vertices and a difference of one bit is one.
+@(private = "file")
+vertex_bits :: proc(vertex: [3]f32) -> [3]u32 {
+	return transmute([3]u32)vertex
+}
+
+// Centers and sizes of every kind: negative, large, small, not a power of two, a size that is
+// lost in the center, and a pseudo-random run over seven orders of magnitude.
+@(private = "file")
+vertex_cases :: proc(allocator := context.temp_allocator) -> [][2][3]f32 {
+	cases := make([dynamic][2][3]f32, allocator)
+	fixed := [?][2][3]f32 {
+		{{0, 0, 0}, {1, 1, 1}},
+		{{10, 20, 30}, {4, 6, 8}},
+		{{-5, -7, -9}, {2, 4, 6}},
+		{{3, 3, 3}, {-2, -4, -6}},
+		{{-3, 5, -7}, {-0.5, 0.25, -8}},
+		{{1e7, -3e6, 4.5e5}, {1e6, 2e5, 3e4}},
+		{{-1e12, 1e12, 5e11}, {3e9, 4e9, 5e9}},
+		{{1e-5, 2e-5, -3e-5}, {1e-6, 5e-7, 2.5e-6}},
+		{{0.1, 0.2, 0.3}, {0.7, 1.1, 3.3}},
+		{{1000.123, 456.789, 12.345}, {33.333, 66.667, 0.001}},
+		{{500, 0.1, 500}, {1000, 0.2, 1000}},
+		{{1e8, 1e8, 1e8}, {1, 1, 1}},
+		{{16777216, -16777216, 3}, {1, 3, 1e-3}},
+		{{0, 0, 0}, {0, 0, 0}},
+	}
+	append(&cases, ..fixed[:])
+	// splitmix64, so that the run is the same everywhere.
+	state := u64(20261202)
+	next :: proc(state: ^u64) -> f32 {
+		state^ += 0x9E3779B97F4A7C15
+		z := state^
+		z = (z ~ (z >> 30)) * 0xBF58476D1CE4E5B9
+		z = (z ~ (z >> 27)) * 0x94D049BB133111EB
+		z = z ~ (z >> 31)
+		return f32(z >> 40) / f32(1 << 24) // [0, 1)
+	}
+	value :: proc(state: ^u64, low, high: f32, signed: bool) -> f32 {
+		v := math.pow(10, low + (high - low) * next(state))
+		if signed && next(state) < 0.5 {
+			v = -v
+		}
+		return v
+	}
+	for _ in 0 ..< 2000 {
+		center := [3]f32 {
+			value(&state, -3, 7, true),
+			value(&state, -3, 7, true),
+			value(&state, -3, 7, true),
+		}
+		size := [3]f32 {
+			value(&state, -3, 6, false),
+			value(&state, -3, 6, false),
+			value(&state, -3, 6, false),
+		}
+		append(&cases, [2][3]f32{center, size})
+	}
+	return cases[:]
+}
+
+@(test)
+test_the_vertices_of_a_box_are_those_of_draw_cube_and_draw_cube_wires :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, len(box_face_vertices({}, {})), 36)
+	testing.expect_value(t, len(box_outline_vertices({}, {})), 24)
+	bad_faces, bad_outlines := 0, 0
+	cases := vertex_cases()
+	for box in cases {
+		center, size := box[0], box[1]
+		faces := box_face_vertices(center, size)
+		for corner, i in REFERENCE_FACES {
+			want := reference_vertex(center, size, corner)
+			if vertex_bits(faces[i]) != vertex_bits(want) {
+				bad_faces += 1
+				if bad_faces <= 3 {
+					testing.expectf(
+						t,
+						false,
+						"center %v size %v: the face vertex %d is %v, want %v",
+						center,
+						size,
+						i,
+						faces[i],
+						want,
+					)
+				}
+			}
+		}
+		outline := box_outline_vertices(center, size)
+		for corner, i in REFERENCE_OUTLINE {
+			want := reference_vertex(center, size, corner)
+			if vertex_bits(outline[i]) != vertex_bits(want) {
+				bad_outlines += 1
+				if bad_outlines <= 3 {
+					testing.expectf(
+						t,
+						false,
+						"center %v size %v: the outline vertex %d is %v, want %v",
+						center,
+						size,
+						i,
+						outline[i],
+						want,
+					)
+				}
+			}
+		}
+	}
+	testing.expectf(t, len(cases) > 2000, "%d cases", len(cases))
+	testing.expect_value(t, bad_faces, 0)
+	testing.expect_value(t, bad_outlines, 0)
+}
+
+// The states of the view that the drawing tests go through, each one a step on from the one
+// before: the start, a package selected, the kind calls with every edge, a package expanded, one of
+// its declarations selected, everything expanded, and two hops in the mode selection. A fixture that
+// lacks what a step needs leaves the view as it was.
+@(private = "file")
+DRAW_STEPS :: 7
+
+// Puts the view of the fixture into the state of the step, and returns what the step did.
+@(private = "file")
+draw_step :: proc(e: ^Line_Env, step: int) -> string {
+	g := &e.g
+	switch step {
+	case 0:
+		return "the start"
+	case 1:
+		for node, i in g.snap.nodes {
+			if node.kind == .Package && !node.external {
+				view.select_node(&e.s, i32(i))
+				break
+			}
+		}
+		return "a package selected"
+	case 2:
+		view.clear_selection(&e.s)
+		view.set_edge_kind(&e.s, .Calls)
+		view.set_edge_mode(&e.s, .All)
+		return "calls, all"
+	case 3:
+		for node, i in g.snap.nodes {
+			box := graph.box_of_node(g, i32(i))
+			if node.kind == .Package && !node.external && graph.can_expand(g, box) {
+				view.set_expanded(&e.s, box, true)
+				break
+			}
+		}
+		return "a package expanded"
+	case 4:
+		if mixed, found := graph.find_node(g, "go:example.com/calls#Mixed"); found {
+			view.select_node(&e.s, mixed)
+			return "Mixed selected"
+		}
+		for node, i in g.snap.nodes {
+			box := graph.box_of_node(g, i32(i))
+			if node.kind != .Package && !node.external && view.box_visible(&e.s, box) {
+				view.select_node(&e.s, i32(i))
+				break
+			}
+		}
+		return "a declaration selected"
+	case 5:
+		all := make([]bool, graph.box_count(g), context.temp_allocator)
+		slice.fill(all, true)
+		view.set_expansion(&e.s, all)
+		return "everything expanded"
+	case 6:
+		view.set_hops(&e.s, 2)
+		view.set_edge_mode(&e.s, .Selection)
+		return "two hops, the mode selection"
+	}
+	return "no such step"
+}
+
+@(test)
+test_the_vertex_array_holds_36_vertices_and_the_fill_of_each_shown_box_in_box_order :: proc(
+	t: ^testing.T,
+) {
+	shown_boxes_seen, selections_seen := 0, 0
+	for rel in FIXTURE_FILES {
+		e, ok := line_env_make(t, rel)
+		if !ok {
+			continue
+		}
+		defer line_env_destroy(e)
+		defer free_all(context.temp_allocator)
+		for step in 0 ..< DRAW_STEPS {
+			name := draw_step(e, step)
+			has_selection := e.s.selection.kind != .None
+			for meaning in layout.Meaning {
+				boxes := e.r.boxes[meaning]
+				sentinel := rl.Color{1, 2, 3, 4}
+				fill := make([]rl.Color, len(boxes), context.temp_allocator)
+				slice.fill(fill, sentinel)
+				data := faces_data_make(boxes, &e.s, fill, context.temp_allocator)
+
+				shown := 0
+				for _, i in boxes {
+					if view.box_visible(&e.s, i32(i)) {
+						shown += 1
+					}
+				}
+				what := fmt.tprintf("%s, %s, %v", rel, name, meaning)
+				testing.expectf(
+					t,
+					data.boxes == shown,
+					"%s: %d boxes, want %d",
+					what,
+					data.boxes,
+					shown,
+				)
+				if !testing.expectf(
+					t,
+					len(data.positions) == 36 * shown && len(data.colors) == 36 * shown,
+					"%s: %d positions and %d colors, want %d",
+					what,
+					len(data.positions),
+					len(data.colors),
+					36 * shown,
+				) {
+					continue
+				}
+				k := 0
+				mismatches := 0
+				for box, i in boxes {
+					if !view.box_visible(&e.s, i32(i)) {
+						// What is not shown has no fill: the box's entry is left as it was.
+						if fill[i] != sentinel {
+							mismatches += 1
+						}
+						continue
+					}
+					want_fill := box_fill_color(box.class, box_role(&e.s, box), has_selection)
+					if fill[i] != want_fill {
+						mismatches += 1
+					}
+					for corner, j in REFERENCE_FACES {
+						want := reference_vertex(box.center, box.size, corner)
+						if vertex_bits(data.positions[k]) != vertex_bits(want) ||
+						   data.colors[k] != want_fill {
+							mismatches += 1
+							if mismatches <= 3 {
+								testing.expectf(
+									t,
+									false,
+									"%s: box %d vertex %d is %v %v, want %v %v",
+									what,
+									i,
+									j,
+									data.positions[k],
+									data.colors[k],
+									want,
+									want_fill,
+								)
+							}
+						}
+						k += 1
+					}
+				}
+				testing.expectf(t, mismatches == 0, "%s: %d differences", what, mismatches)
+				shown_boxes_seen += shown
+				if has_selection {
+					selections_seen += 1
+				}
+			}
+		}
+	}
+	testing.expect(
+		t,
+		shown_boxes_seen > 0 && selections_seen > 0,
+		"the test saw boxes and selections",
+	)
+}
+
+// What view_draw drew of the lines at 40c0771, kept as plain data: the segments with their colors
+// in the order of drawing, and what the frame record got.
+@(private = "file")
+Reference_Lines :: struct {
+	segments: [dynamic]Cached_Segment,
+	edges:    int,
+	lines:    [view.Edge_Kind][graph.Call_Class]int,
+	markers:  [dynamic]i32,
+}
+
+// The lines of view_draw as they were before the cache: collect_lines for the aggregates that are
+// not highlighted and then those that are, dashes for the calls of an interface method (moved
+// sideways), then collect_markers, a cross of two segments in three strokes for each.
+@(private = "file")
+reference_lines :: proc(e: ^Line_Env, meaning: layout.Meaning) -> Reference_Lines {
+	reference: Reference_Lines
+	reference.segments = make([dynamic]Cached_Segment, context.temp_allocator)
+	reference.markers = make([dynamic]i32, context.temp_allocator)
+	boxes := e.r.boxes[meaning]
+	has_selection := e.s.selection.kind != .None
+	anchors := anchor_points(&e.r, &e.s, meaning, context.temp_allocator)
+	for line in collect_lines(&e.r, &e.s, context.temp_allocator) {
+		color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
+		if line.highlighted {
+			color = edge_highlight_color(&e.s, int(line.aggregate))
+		}
+		from, to := anchors[line.from], anchors[line.to]
+		if line.class == .Interface {
+			from, to = shifted_line(from, to, SHIFT_AMOUNT)
+			for dash in dash_segments(from, to, context.temp_allocator) {
+				append(&reference.segments, Cached_Segment{dash.from, dash.to, color})
+			}
+		} else {
+			append(&reference.segments, Cached_Segment{from, to, color})
+		}
+		reference.edges += 1
+		reference.lines[e.s.edge_kind][line.class] += 1
+	}
+	for marker in collect_markers(&e.r, &e.s, context.temp_allocator) {
+		box := boxes[marker.box]
+		center := marker_point(box, anchors[marker.box].y)
+		for segment in marker_lines(center, marker_half(box)) {
+			for stroke in ([?]f32{-MARKER_STROKE, 0, MARKER_STROKE}) {
+				offset := [3]f32{stroke, 0, 0}
+				append(
+					&reference.segments,
+					Cached_Segment {
+						segment.from + offset,
+						segment.to + offset,
+						COLOR_UNRESOLVED_MARK,
+					},
+				)
+			}
+		}
+		append(&reference.markers, marker.box)
+	}
+	return reference
+}
+
+@(test)
+test_the_lines_cache_holds_the_segments_and_counts_that_view_draw_drew_at_head :: proc(
+	t: ^testing.T,
+) {
+	solid, dashes, crosses, highlighted, dimmed := 0, 0, 0, 0, 0
+	for rel in FIXTURE_FILES {
+		e, ok := line_env_make(t, rel)
+		if !ok {
+			continue
+		}
+		defer line_env_destroy(e)
+		defer free_all(context.temp_allocator)
+		for step in 0 ..< DRAW_STEPS {
+			name := draw_step(e, step)
+			for meaning in layout.Meaning {
+				what := fmt.tprintf("%s, %s, %v", rel, name, meaning)
+				want := reference_lines(e, meaning)
+				lines_cache_update(&e.r, &e.s, meaning)
+				// The frame record gets the counts of the cache, and the boxes of the crosses.
+				clear(&e.r.frame.markers)
+				e.r.frame.drawn_edges = -1
+				lines_record(&e.r)
+
+				c := &e.r.lines
+				if !testing.expectf(
+					t,
+					len(c.segments) == len(want.segments),
+					"%s: %d segments, want %d",
+					what,
+					len(c.segments),
+					len(want.segments),
+				) {
+					continue
+				}
+				first := -1
+				for segment, i in c.segments {
+					same :=
+						vertex_bits(segment.from) == vertex_bits(want.segments[i].from) &&
+						vertex_bits(segment.to) == vertex_bits(want.segments[i].to) &&
+						segment.color == want.segments[i].color
+					if !same {
+						first = i
+						break
+					}
+				}
+				testing.expectf(
+					t,
+					first < 0,
+					"%s: the segment %d is %v, want %v",
+					what,
+					first,
+					c.segments[first] if first >= 0 else Cached_Segment{},
+					want.segments[first] if first >= 0 else Cached_Segment{},
+				)
+				testing.expect_value(t, e.r.frame.drawn_edges, want.edges)
+				testing.expect_value(t, e.r.frame.drawn_lines, want.lines)
+				testing.expect_value(t, e.r.frame.drawn_markers, len(want.markers))
+				testing.expectf(
+					t,
+					slice.equal(e.r.frame.markers[:], want.markers[:]),
+					"%s: the crosses are on the boxes %v, want %v",
+					what,
+					e.r.frame.markers[:],
+					want.markers[:],
+				)
+				// The same cache in the next frame: reused, and the record is the same again.
+				testing.expect(t, !lines_cache_update(&e.r, &e.s, meaning), "the cache is reused")
+				clear(&e.r.frame.markers)
+				lines_record(&e.r)
+				testing.expect_value(t, len(e.r.frame.markers), len(want.markers))
+
+				for kind in view.Edge_Kind {
+					solid += want.lines[kind][.Concrete]
+					dashes += want.lines[kind][.Interface]
+				}
+				crosses += len(want.markers)
+				for segment in want.segments {
+					switch segment.color {
+					case COLOR_EDGE_DIM:
+						dimmed += 1
+					case COLOR_OUT, COLOR_IN:
+						highlighted += 1
+					}
+				}
+			}
+		}
+	}
+	testing.expectf(
+		t,
+		solid > 0 && dashes > 0 && crosses > 0 && highlighted > 0 && dimmed > 0,
+		"the states had solid lines (%d), dashed lines (%d), crosses (%d), highlighted segments (%d), and dimmed ones (%d)",
+		solid,
+		dashes,
+		crosses,
+		highlighted,
+		dimmed,
+	)
+}
+
+@(test)
+test_a_key_names_the_state_its_versions_the_meaning_and_the_number_of_boxes :: proc(
+	t: ^testing.T,
+) {
+	e, ok := line_env_make(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	other := view.make_state(&e.g)
+	defer view.destroy_state(&other)
+
+	boxes := len(e.r.boxes[.Flat])
+	key := draw_key_make(&e.s, .Flat, boxes)
+	testing.expect(
+		t,
+		key == draw_key_make(&e.s, .Flat, boxes),
+		"the same state gives the same key",
+	)
+	testing.expect(t, key != draw_key_make(&e.s, .Import_Layer, boxes), "another meaning")
+	testing.expect(t, key != draw_key_make(&e.s, .Flat, boxes + 1), "another number of boxes")
+	// Two states of one graph with the same versions: only their addresses tell them apart.
+	testing.expect_value(t, other.version, e.s.version)
+	testing.expect_value(t, other.structure_version, e.s.structure_version)
+	testing.expect(t, key != draw_key_make(&other, .Flat, boxes), "another state")
+	// A change of the view is a new version, and one of the shown boxes a new structure version.
+	view.set_edge_mode(&e.s, .All)
+	after_mode := draw_key_make(&e.s, .Flat, boxes)
+	testing.expect(t, key != after_mode, "another version")
+	testing.expect_value(t, after_mode.structure_version, key.structure_version)
+	view.set_edge_kind(&e.s, .Calls)
+	after_kind := draw_key_make(&e.s, .Flat, boxes)
+	testing.expect(t, after_mode != after_kind, "another kind")
+	testing.expect(
+		t,
+		after_kind.structure_version != after_mode.structure_version,
+		"the aggregates",
+	)
+	// A change that skipped the view's refresh is told by the structure version alone.
+	e.s.structure_version += 1
+	testing.expect(t, after_kind != draw_key_make(&e.s, .Flat, boxes), "a structure version")
+	e.s.structure_version -= 1
+	e.s.version += 1
+	testing.expect(t, after_kind != draw_key_make(&e.s, .Flat, boxes), "a version")
+	e.s.version -= 1
+	testing.expect(t, after_kind == draw_key_make(&e.s, .Flat, boxes), "both back again")
+
+	// The cache of the vertex array is current for its key and for nothing else.
+	cache := Faces_Cache {
+		valid = true,
+		key   = after_kind,
+	}
+	testing.expect(t, faces_current(&cache, after_kind), "the vertex array is current for its key")
+	testing.expect(t, !faces_current(&cache, key), "another version")
+	testing.expect(t, !faces_current(&cache, draw_key_make(&other, .Flat, boxes)), "another state")
+	testing.expect(
+		t,
+		!faces_current(&cache, draw_key_make(&e.s, .Import_Layer, boxes)),
+		"another meaning",
+	)
+	testing.expect(
+		t,
+		!faces_current(&cache, draw_key_make(&e.s, .Flat, boxes - 1)),
+		"another count",
+	)
+	cache.valid = false
+	testing.expect(
+		t,
+		!faces_current(&cache, after_kind),
+		"a vertex array that was not made is not current",
+	)
+}
+
+@(test)
+test_the_lines_cache_is_remade_only_when_its_key_changes :: proc(t: ^testing.T) {
+	e, ok := line_env_make(t, "golden/calls.jsonl")
+	if !ok {
+		return
+	}
+	defer line_env_destroy(e)
+	defer free_all(context.temp_allocator)
+	other := view.make_state(&e.g)
+	defer view.destroy_state(&other)
+
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "the first frame makes the cache")
+	testing.expect(
+		t,
+		!lines_cache_update(&e.r, &e.s, .Flat),
+		"the next frame of the same key reuses it",
+	)
+	testing.expect(t, !lines_cache_update(&e.r, &e.s, .Flat), "and the one after")
+	// Another meaning has other anchors, and the cache holds one key: it is made again, twice.
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Import_Layer), "another meaning")
+	testing.expect(t, !lines_cache_update(&e.r, &e.s, .Import_Layer), "the same meaning again")
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "back to the first meaning")
+	// Another state with the same versions, and the state again.
+	testing.expect_value(t, other.version, e.s.version)
+	testing.expect(t, lines_cache_update(&e.r, &other, .Flat), "another State")
+	testing.expect(t, !lines_cache_update(&e.r, &other, .Flat), "that State again")
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "the first State again")
+	// Every change of the view that changes the lines is a new version.
+	view.set_edge_kind(&e.s, .Calls)
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "the kind calls")
+	testing.expect(t, e.r.lines.edges > 0, "with lines of the calls")
+	view.set_edge_mode(&e.s, .All)
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "the mode all")
+	calls_box := graph.box_of_node(&e.g, node_index(t, &e.g, "go:example.com/calls"))
+	view.set_expanded(&e.s, calls_box, true)
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "a package expanded")
+	view.select_node(&e.s, node_index(t, &e.g, "go:example.com/calls#Mixed"))
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "a selection")
+	view.set_hops(&e.s, 2)
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "two hops")
+	testing.expect(t, !lines_cache_update(&e.r, &e.s, .Flat), "and then no change")
+	// A change that no refresh counted is still told by the structure version.
+	e.s.structure_version += 1
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "a structure version")
+	// Whichever way the cache came to hold the lines of a key, it holds the same.
+	made := slice.clone(e.r.lines.segments[:], context.temp_allocator)
+	testing.expect(t, lines_cache_update(&e.r, &other, .Flat), "another State")
+	testing.expect(t, lines_cache_update(&e.r, &e.s, .Flat), "the first State, made again")
+	testing.expect(
+		t,
+		slice.equal(made, e.r.lines.segments[:]),
+		"the same segments when made again",
+	)
+}
+
+@(test)
+test_the_matrix_product_is_rlgls_with_the_modelview_first :: proc(t: ^testing.T) {
+	// raylib's Matrix and rlgl's are the same 16 floats in the same order. rlgl's
+	// rlMatrixMultiply(left, right) is the product right * left: the modelview is `left`, the
+	// projection is `right`, and a vertex is multiplied by the product. Small integers, so that
+	// the order of the additions does not matter.
+	left := rl.Matrix{1, 2, 0, 3, 0, 1, 4, 0, 5, 0, 1, 2, 0, 3, 0, 1}
+	right := rl.Matrix{2, 0, 1, 0, 3, 1, 0, 2, 0, 4, 1, 0, 1, 0, 2, 1}
+	want := right * left
+	got := matrix_multiply(transmute(Gl_Matrix)left, transmute(Gl_Matrix)right)
+	testing.expect_value(t, transmute(rl.Matrix)got, want)
+	// The order matters: the other product differs for these two.
+	swapped := matrix_multiply(transmute(Gl_Matrix)right, transmute(Gl_Matrix)left)
+	testing.expect(t, transmute(rl.Matrix)swapped != want, "the product is not commutative")
+	// The identity is the identity.
+	identity := transmute(Gl_Matrix)rl.Matrix(1)
+	testing.expect_value(
+		t,
+		matrix_multiply(identity, transmute(Gl_Matrix)left),
+		transmute(Gl_Matrix)left,
+	)
+	testing.expect_value(
+		t,
+		matrix_multiply(transmute(Gl_Matrix)right, identity),
+		transmute(Gl_Matrix)right,
+	)
+}

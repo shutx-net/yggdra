@@ -489,7 +489,9 @@ box_line_color :: proc(fill: rl.Color, role: view.Role) -> rl.Color {
 
 // ---------------------------------------------------------------------------
 // Drawing. Nothing below is covered by a unit test: it needs a window, and the scripted runs of
-// the viewer (`yggdra view --script`) check it. It only applies what the procedures above decide.
+// the viewer (`yggdra view --script`) check it. It only applies what the procedures above decide,
+// and what the tests cover of it (the vertices, the data of the vertex array, the segments of the
+// lines, and the keys of both caches) is in faces.odin and lines.odin.
 
 // A line of a frame: an aggregate of the shown kind that joins two boxes that are drawn.
 Line :: struct {
@@ -508,17 +510,22 @@ Frame_Record :: struct {
 	drawn_lines:   [view.Edge_Kind][graph.Call_Class]int, // the lines by the kind of their aggregate and its class
 	drawn_markers: int, // the crosses of unresolved calls
 	markers:       [dynamic]i32, // the boxes that a cross was drawn on
-	fill:          []rl.Color, // per box: the color of its solid, set for the boxes that were drawn
+	fill:          []rl.Color, // per box: the color of its solid, set for the shown boxes when the faces are made
 	labels:        [dynamic]Placed_Label, // the names that were drawn
-	// Where view_draw spent its time in the last frame, for the bench of the scripted runs: the two
-	// loops over the boxes, and the rest of it (the lines, the dashes, the crosses, and the outline
-	// of the hovered box). Set every frame, and read by no check.
+	// Where view_draw spent its time in the last frame, for the bench of the scripted runs: the faces
+	// (made again when the view or the meaning changed, and drawn) and the outlines of the boxes, and
+	// the rest of it (the lines, the dashes, the crosses, and the outline of the hovered box). Set
+	// every frame, and read by no check.
 	boxes_time:    time.Duration,
 	lines_time:    time.Duration,
 }
 
-// The boxes of the layouts in both meanings, the hovered box, and what the last frame drew. The
-// graph and the layouts' boxes live as long as it does.
+// The boxes of the layouts in both meanings, the hovered box, what the last frame drew, and what the
+// frames keep for the next: the vertex array of the faces and the segments of the lines, each made
+// for a state of the view and a meaning of the layout and made again when either changes. The graph
+// and the layouts' boxes live as long as it does. The vertex array is made on the GPU by the first
+// frame that draws a box, never by renderer_make, so a renderer needs no window until then, and
+// renderer_destroy gives it back, which needs the window to be open still.
 Renderer :: struct {
 	g:          ^graph.Graph,
 	boxes:      [layout.Meaning][]Draw_Box, // the same boxes in both meanings, at other heights
@@ -528,6 +535,8 @@ Renderer :: struct {
 	text_width: Text_Width,
 	hovered:    i32, // a box, or -1
 	frame:      Frame_Record,
+	faces:      Faces_Cache, // the faces of the shown boxes, on the GPU
+	lines:      Lines_Cache, // the lines, the dashes, and the crosses of the view's state
 	allocator:  mem.Allocator,
 }
 
@@ -575,9 +584,13 @@ renderer_make :: proc(
 	r.frame.fill = make([]rl.Color, len(boxes), allocator)
 	r.frame.labels.allocator = allocator
 	r.frame.markers.allocator = allocator
+	r.lines.segments.allocator = allocator
+	r.lines.markers.allocator = allocator
 	return
 }
 
+// Frees the renderer, and gives back the vertex array of the faces if a frame made one: call it
+// before the window closes.
 renderer_destroy :: proc(r: ^Renderer) {
 	for meaning in layout.Meaning {
 		delete(r.boxes[meaning], r.allocator)
@@ -587,6 +600,9 @@ renderer_destroy :: proc(r: ^Renderer) {
 	delete(r.frame.fill, r.allocator)
 	delete(r.frame.labels)
 	delete(r.frame.markers)
+	faces_release(&r.faces)
+	delete(r.lines.segments)
+	delete(r.lines.markers)
 	r^ = {}
 }
 
@@ -643,73 +659,32 @@ box_role :: proc(s: ^view.State, box: Draw_Box) -> view.Role {
 }
 
 // Draws the boxes that the view shows, their outlines, the lines of the aggregates, and the crosses
-// of unresolved calls. Call it between BeginMode3D and EndMode3D. It draws in passes (all the solid
-// boxes, then all the outlines, then the lines), because rlgl ends a draw call at every change of
-// the primitive.
+// of unresolved calls. Call it between BeginMode3D and EndMode3D. It draws in passes (all the faces,
+// then all the outlines, then the lines, then the outline of the hovered box), because rlgl ends a
+// draw call at every change of the primitive, and in that order, which the depth test of equal
+// depths makes part of the picture.
+//
+// The faces come from a vertex array and the lines from a cache of segments, each made for a state
+// of the view and a meaning of the layout and kept while neither changes (faces.odin, lines.odin).
+// The outlines go into the batch every frame. The frame record is set in every frame, from the
+// caches too. The time of the faces (making them again when needed, and drawing) and of the
+// outlines is `boxes_time`, and that of the rest is `lines_time`.
 view_draw :: proc(r: ^Renderer, s: ^view.State, preset: Camera_Preset) {
 	meaning := meaning_of(preset)
 	boxes := r.boxes[meaning]
-	has_selection := s.selection.kind != .None
 	r.frame.meaning = meaning
-	r.frame.drawn_boxes = 0
-	r.frame.drawn_edges = 0
-	r.frame.drawn_lines = {}
-	r.frame.drawn_markers = 0
-	clear(&r.frame.markers)
 	boxes_start := time.tick_now()
-	for box, i in boxes {
-		if !box_shown(s.shown.visible, i) {
-			continue
-		}
-		fill := box_fill_color(box.class, box_role(s, box), has_selection)
-		r.frame.fill[i] = fill
-		rl.DrawCubeV(box.center, box.size, fill)
-		r.frame.drawn_boxes += 1
-	}
-	for box, i in boxes {
-		if !box_shown(s.shown.visible, i) {
-			continue
-		}
-		rl.DrawCubeWiresV(box.center, box.size, box_line_color(r.frame.fill[i], box_role(s, box)))
-	}
+	faces_update(r, s, meaning)
+	faces_draw_boxes(r, s, boxes)
+	outlines_draw(r, s, boxes)
 	lines_start := time.tick_now()
 	r.frame.boxes_time = time.tick_diff(boxes_start, lines_start)
 
-	// The lines that are not highlighted come first, so that the highlighted ones lie over them. A
-	// line of the concrete calls and of the imports is solid. A line of the calls of a method of an
-	// interface is dashed and moved sideways, so that it never lies on a solid line between the
-	// same two boxes.
-	anchors := anchor_points(r, s, meaning, context.temp_allocator)
-	for line in collect_lines(r, s, context.temp_allocator) {
-		color := COLOR_EDGE_DIM if has_selection else COLOR_EDGE
-		if line.highlighted {
-			color = edge_highlight_color(s, int(line.aggregate))
-		}
-		from, to := anchors[line.from], anchors[line.to]
-		if line.class == .Interface {
-			from, to = shifted_line(from, to, SHIFT_AMOUNT)
-			for dash in dash_segments(from, to, context.temp_allocator) {
-				rl.DrawLine3D(dash.from, dash.to, color)
-			}
-		} else {
-			rl.DrawLine3D(from, to, color)
-		}
-		r.frame.drawn_edges += 1
-		r.frame.drawn_lines[s.edge_kind][line.class] += 1
-	}
-	// The crosses of unresolved calls lie on the tops of the boxes that make them.
-	for marker in collect_markers(r, s, context.temp_allocator) {
-		box := boxes[marker.box]
-		center := marker_point(box, anchors[marker.box].y)
-		for segment in marker_lines(center, marker_half(box)) {
-			for stroke in ([?]f32{-MARKER_STROKE, 0, MARKER_STROKE}) {
-				offset := [3]f32{stroke, 0, 0}
-				rl.DrawLine3D(segment.from + offset, segment.to + offset, COLOR_UNRESOLVED_MARK)
-			}
-		}
-		append(&r.frame.markers, marker.box)
-		r.frame.drawn_markers += 1
-	}
+	// The lines that are not highlighted come first, so that the highlighted ones lie over them,
+	// then the crosses of the unresolved calls.
+	lines_cache_update(r, s, meaning)
+	lines_record(r)
+	lines_emit(&r.lines)
 	if r.hovered >= 0 && int(r.hovered) < len(boxes) {
 		box := boxes[r.hovered]
 		rl.DrawCubeWiresV(box.center, box.size + HOVER_MARGIN, COLOR_HOVER)
