@@ -557,7 +557,7 @@ test_counts_and_incompleteness :: proc(t: ^testing.T) {
 	// golden/basic.jsonl: ten packages (four in the module, six external),
 	// five types, five interfaces, sixteen functions (four of them external, the
 	// targets of calls), ten methods; ten imports edges and nine calls edges
-	// (eight established, one unresolved); four warnings and no error.
+	// (eight established, one unresolved); five warnings and no error.
 	b, loaded := load_fixture(t, "golden/basic.jsonl")
 	if !loaded {
 		return
@@ -573,7 +573,7 @@ test_counts_and_incompleteness :: proc(t: ^testing.T) {
 	testing.expect_value(t, b.counts.edges[.Imports], 10)
 	testing.expect_value(t, b.counts.edges[.Calls], 9)
 	testing.expect_value(t, b.counts.errors, 0)
-	testing.expect_value(t, b.counts.warnings, 4)
+	testing.expect_value(t, b.counts.warnings, 5)
 	testing.expect_value(t, b.incomplete, false)
 
 	// An empty snapshot: all zero, complete.

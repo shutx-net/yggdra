@@ -1,16 +1,21 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"go/parser"
 	"go/scanner"
 	"go/token"
+	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 )
 
 func TestParsePos(t *testing.T) {
@@ -813,9 +818,9 @@ func TestDirectoriesWithoutAGoFile(t *testing.T) {
 		"imported/x.go":          "//go:build ignore\n\npackage imported\n",
 	})
 	// A directory with no Go file under the configuration is a node only when a
-	// package that has one imports it, and then it still has a warning for its
-	// file. Test-only and excluded directories that nothing imports leave no
-	// trace.
+	// package that has one imports it. Its non-test Go files are warnings all
+	// the same, so an excluded directory that nothing imports has no node but a
+	// warning for its file. A test-only directory has neither.
 	want := []string{"", "/imported"}
 	if got := nodeIDs(nodes); !reflect.DeepEqual(got, want) {
 		t.Errorf("nodes = %q, want %q", got, want)
@@ -829,8 +834,359 @@ func TestDirectoriesWithoutAGoFile(t *testing.T) {
 			files = append(files, d.Loc.File)
 		}
 	}
-	if want := []string{"imported/x.go"}; !reflect.DeepEqual(files, want) {
+	if want := []string{"excluded/x.go", "imported/x.go"}; !reflect.DeepEqual(files, want) {
 		t.Errorf("warnings for %q, want %q", files, want)
+	}
+}
+
+// excludedSource is a Go file that the build configuration leaves out. Its
+// package name does not matter.
+const excludedSource = "//go:build ignore\n\npackage x\n"
+
+// ignoreGoMod is a go.mod with both forms of the ignore directive: ./ign
+// names the directory at the root, and anyign names every directory of that
+// name.
+const ignoreGoMod = "module example.com/plain\n\ngo 1.27.0\n\nignore ./ign\nignore anyign\n"
+
+// TestExcludedFilesOfDirectoriesTheLoadDoesNotReport checks that every
+// non-test Go file that ./... covers and that the configuration excludes is one
+// warning, wherever its directory is: a package node, a directory that the load
+// reports but that is no node, or a directory that the go command does not
+// report at all because all its Go files are excluded. Nothing that ./... does
+// not cover gives a warning. TestWalkAgreesWithGoList checks the walk's rules
+// against the go command itself.
+func TestExcludedFilesOfDirectoriesTheLoadDoesNotReport(t *testing.T) {
+	dir := newModule(t, ignoreGoMod)
+	for name, content := range (goModule{
+		// The root has no package, so the go command does not report it.
+		"rootx.go": excludedSource,
+		// A package node: the warnings come from the load.
+		"sub/sub.go": "package sub\n",
+		"sub/gen.go": excludedSource,
+		// A directory that the load reports and that is no node, because it has
+		// only test files besides the excluded one. A test-only directory
+		// without one has no warning.
+		"mixed/a_test.go":     "package mixed\n",
+		"mixed/gen.go":        excludedSource,
+		"onlytests/o_test.go": "package onlytests\n",
+		// Directories that the go command does not report.
+		"deep/er/x.go":         excludedSource,
+		"winonly/w_windows.go": "package winonly\n",
+		"excluded/x.go":        excludedSource,
+		"allx/real.go":         excludedSource,
+		// Files that are not Go source of the package: a name that starts with
+		// . or _, and a test file.
+		"excluded/.x.go":     excludedSource,
+		"excluded/_x.go":     excludedSource,
+		"excluded/x_test.go": excludedSource,
+		// Directories that ./... leaves out, with everything below them.
+		"_skip/s.go":           excludedSource,
+		".skip/s.go":           excludedSource,
+		"testdata/t.go":        excludedSource,
+		"a/_b/c/d.go":          excludedSource,
+		"a/testdata/y/z.go":    excludedSource,
+		"sub/vendor/deep/d.go": excludedSource,
+		"nested/go.mod":        "module example.com/nested\n\ngo 1.27.0\n",
+		"nested/n.go":          excludedSource,
+		"nested/deep/d.go":     excludedSource,
+		"ign/i.go":             excludedSource,
+		"ign/below/i.go":       excludedSource,
+		"x/anyign/i.go":        excludedSource,
+		"x/anyign/deeper/i.go": excludedSource,
+		// Names that contain the ignore pattern, but are not the directory.
+		"x/anyignx/i.go": excludedSource,
+		"y/ign/i.go":     excludedSource,
+		// A directory named vendor is covered itself, and what lies below it is
+		// not.
+		"vend/vendor/v.go":        excludedSource,
+		"vend/vendor/vendor/v.go": excludedSource,
+		// A directory whose import path is malformed. The go command reports
+		// it with an error and no directory, and the load cannot say which
+		// directory that was, so the walk gives it and what lies below it no
+		// warning.
+		"my dir/m.go":     "package mydir\n",
+		"my dir/ex/x.go":  excludedSource,
+		"my dir/ok/ok.go": "package ok\n",
+	}) {
+		writeFile(t, filepath.Join(dir, name), content)
+	}
+	// A symbolic link to a directory is never followed. One that is named like
+	// a Go file is a file, as the go command takes it.
+	for link, target := range map[string]string{
+		"link":         "excluded",
+		"linkok":       "sub",
+		"sub/link.go":  "gen.go",
+		"allx/link.go": "real.go",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, _, diags := decodeStream(t, analyzeDir(t, dir, linuxAMD64))
+	var got []string
+	for _, d := range diags {
+		if d.Severity != severityWarning {
+			continue
+		}
+		if d.Message != "excluded by the build configuration" || d.Loc == nil || d.Loc.Line != 0 {
+			t.Errorf("warning %+v, want the message of an excluded file at a file without a line", d)
+			continue
+		}
+		got = append(got, d.Loc.File)
+	}
+	want := []string{
+		"allx/link.go",
+		"allx/real.go",
+		"deep/er/x.go",
+		"excluded/x.go",
+		"mixed/gen.go",
+		"rootx.go",
+		"sub/gen.go",
+		"sub/link.go",
+		"vend/vendor/v.go",
+		"winonly/w_windows.go",
+		"x/anyignx/i.go",
+		"y/ign/i.go",
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("warnings for\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestUnreportedGoFiles(t *testing.T) {
+	root := t.TempDir()
+	for name, content := range (goModule{
+		"a/x.go":        "package a\n",
+		"a/x_test.go":   "package a\n",
+		"a/.h.go":       "package a\n",
+		"a/_u.go":       "package a\n",
+		"a/notes.txt":   "text\n",
+		"a/dir.go/b.go": "package b\n",
+		"b/y.go":        "package b\n",
+		"b/c/z.go":      "package c\n",
+		"root.go":       "package root\n",
+	}) {
+		writeFile(t, filepath.Join(root, name), content)
+	}
+	none := newIgnoreRules(nil)
+
+	// Nothing is reported: the Go files of every directory, below a directory
+	// that is a directory named like a Go file as well, and the files
+	// at the root.
+	got := unreportedGoFiles(root, nil, none)
+	want := []string{"a/dir.go/b.go", "a/x.go", "b/c/z.go", "b/y.go", "root.go"}
+	if !slices.Equal(got, want) {
+		t.Errorf("nothing reported: %q, want %q", got, want)
+	}
+
+	// A reported directory gives no warning, whatever module the go command
+	// assigned to its package: the walk knows directories only. The directories
+	// below it are still its own business.
+	reported := map[string]bool{filepath.Join(root, "b"): true, filepath.Join(root, "a", "dir.go"): true, root: true}
+	got = unreportedGoFiles(root, reported, none)
+	want = []string{"a/x.go", "b/c/z.go"}
+	if !slices.Equal(got, want) {
+		t.Errorf("b, a/dir.go, and the root reported: %q, want %q", got, want)
+	}
+
+	// An ignored directory and its subtree are left out, and the root is
+	// never ignored by a name.
+	got = unreportedGoFiles(root, nil, newIgnoreRules([]string{"./b", "dir.go"}))
+	want = []string{"a/x.go", "root.go"}
+	if !slices.Equal(got, want) {
+		t.Errorf("b and dir.go ignored: %q, want %q", got, want)
+	}
+
+	// The same result when the walk runs twice.
+	if again := unreportedGoFiles(root, nil, none); !slices.Equal(again, unreportedGoFiles(root, nil, none)) {
+		t.Errorf("two walks differ: %q", again)
+	}
+
+	// A root that does not exist or is no directory has nothing to list.
+	if got := unreportedGoFiles(filepath.Join(root, "no-such-dir"), nil, none); len(got) != 0 {
+		t.Errorf("a missing root: %q, want none", got)
+	}
+}
+
+// TestUnreportedGoFilesIgnoresTheNameOfTheRoot checks that the rules about the
+// names of directories apply to what lies below the root and never to the root
+// or the directories above it: a module in a directory named testdata or
+// .config is still the module that ./... covers.
+func TestUnreportedGoFilesIgnoresTheNameOfTheRoot(t *testing.T) {
+	for _, name := range []string{"testdata", ".config", "_x", "vendor"} {
+		for _, root := range []string{
+			filepath.Join(t.TempDir(), name),
+			filepath.Join(t.TempDir(), name, "m"),
+		} {
+			writeFile(t, filepath.Join(root, "go.mod"), plainGoMod)
+			writeFile(t, filepath.Join(root, "root.go"), "package m\n")
+			writeFile(t, filepath.Join(root, "sub", "s.go"), "package sub\n")
+			got := unreportedGoFiles(root, nil, newIgnoreRules(nil))
+			if want := []string{"root.go", "sub/s.go"}; !slices.Equal(got, want) {
+				t.Errorf("root %s: %q, want %q", root, got, want)
+			}
+		}
+	}
+}
+
+// TestUnreportedGoFilesSkipsUnreadableDirectories checks that a directory that
+// cannot be read is left out, with everything below it, and the rest is listed.
+func TestUnreportedGoFilesSkipsUnreadableDirectories(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "ok", "x.go"), "package ok\n")
+	writeFile(t, filepath.Join(root, "locked", "y.go"), "package locked\n")
+	writeFile(t, filepath.Join(root, "locked", "below", "z.go"), "package below\n")
+	if err := os.Chmod(filepath.Join(root, "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(root, "locked"), 0o755) })
+	if _, err := os.ReadDir(filepath.Join(root, "locked")); err == nil {
+		t.Skip("the directory is readable")
+	}
+	got := unreportedGoFiles(root, nil, newIgnoreRules(nil))
+	if want := []string{"ok/x.go"}; !slices.Equal(got, want) {
+		t.Errorf("unreportedGoFiles = %q, want %q", got, want)
+	}
+}
+
+func TestReportedDirs(t *testing.T) {
+	root := filepath.Join(string(filepath.Separator), "work", "mod")
+	sep := string(filepath.Separator)
+	pkgs := []*packages.Package{
+		// A package of the module, and one that the go command assigns to no
+		// module at all.
+		{PkgPath: "example.com/m", Dir: root, Module: &packages.Module{Path: "example.com/m", Main: true}},
+		{PkgPath: "example.com/m/a", Dir: filepath.Join(root, "a")},
+		// A package of another module that lies inside the root.
+		{PkgPath: "example.org/dep", Dir: filepath.Join(root, "vendor", "example.org", "dep"), Module: &packages.Module{Path: "example.org/dep"}},
+		// A dependency, whose directory is outside the root.
+		{PkgPath: "example.org/far", Dir: filepath.Join(sep, "cache", "far")},
+		// The standard library: GOROOT is no module.
+		{PkgPath: "fmt", Dir: filepath.Join(sep, "goroot", "src", "fmt")},
+		// A package that the go command reports with no directory, and no
+		// package at all.
+		{PkgPath: "example.com/m/missing"},
+		{},
+	}
+	want := map[string]bool{
+		root:                     true,
+		filepath.Join(root, "a"): true,
+		filepath.Join(root, "vendor", "example.org", "dep"): true,
+		filepath.Join(sep, "cache", "far"):                  true,
+		filepath.Join(sep, "goroot", "src", "fmt"):          true,
+	}
+	if got := reportedDirs(pkgs); !reflect.DeepEqual(got, want) {
+		t.Errorf("reportedDirs = %v, want %v", got, want)
+	}
+}
+
+func TestIgnoreRules(t *testing.T) {
+	rules := newIgnoreRules([]string{"./ign", "anyign", "./a/b", "w/x"})
+	for dir, want := range map[string]bool{
+		// ./x: the directory at the root, and everything below it.
+		"ign":       true,
+		"ign/below": true,
+		"a/b":       true,
+		"a/b/c":     true,
+		"a":         false,
+		"a/ign":     false,
+		"ignx":      false,
+		"xign":      false,
+		"y/ign":     false,
+		// x: any directory of that name, and everything below it.
+		"anyign":         true,
+		"x/anyign":       true,
+		"x/anyign/below": true,
+		"anyignx":        false,
+		"x/anyignx":      false,
+		"xanyign":        false,
+		// A path of several elements without ./ matches anywhere.
+		"w/x":     true,
+		"q/w/x":   true,
+		"q/w/x/y": true,
+		"w":       false,
+		"x":       false,
+		// The root is not ignored by a pattern that names a directory.
+		".": false,
+	} {
+		if got := rules.ignores(dir); got != want {
+			t.Errorf("ignores(%q) = %v, want %v", dir, got, want)
+		}
+	}
+	if newIgnoreRules(nil).ignores("ign") {
+		t.Errorf("no pattern ignored a directory")
+	}
+}
+
+func TestReadIgnore(t *testing.T) {
+	dir := newModule(t, "module example.com/m\n\ngo 1.27.0\n\nignore ./a\n\nignore (\n\t\"quoted dir\"\n\tb/c\n)\n\nfuture-directive x y\n")
+	if got, want := readIgnore(dir), []string{"./a", "quoted dir", "b/c"}; !slices.Equal(got, want) {
+		t.Errorf("readIgnore = %q, want %q", got, want)
+	}
+	if got := readIgnore(newModule(t, plainGoMod)); len(got) != 0 {
+		t.Errorf("readIgnore of a go.mod without ignore = %q", got)
+	}
+	if got := readIgnore(t.TempDir()); len(got) != 0 {
+		t.Errorf("readIgnore of a directory without go.mod = %q", got)
+	}
+	if got := readIgnore(newModule(t, "not a go.mod {{")); len(got) != 0 {
+		t.Errorf("readIgnore of a go.mod that does not parse = %q", got)
+	}
+}
+
+// TestWalkAgreesWithGoList checks the rules of the walk against the go command
+// itself: with a Go file that builds in every directory, the directories that
+// `go list -e ./...` reports are exactly the directories whose files the walk
+// lists when nothing is reported. A release of Go that changes what ./...
+// covers fails this test.
+func TestWalkAgreesWithGoList(t *testing.T) {
+	goPath, _, env := realGoEnv(t, "linux", "amd64")
+	root := newModule(t, ignoreGoMod)
+	writeFile(t, filepath.Join(root, "nested", "go.mod"), "module example.com/nested\n\ngo 1.27.0\n")
+	dirs := []string{
+		".", "sub", "Cap", "my-dir.v2", "x/ignored", "x/anyignx", "y/ign",
+		// Left out by their names, with everything below them.
+		"_skip", "_skip/below", ".skip", ".skip/below", "testdata", "testdata/below",
+		"sub/testdata", "a/_b/c", "a/.b/c", "a/testdata/y",
+		// A directory named vendor is reported, and what lies below it is not.
+		"sub/vendor", "sub/vendor/deep", "sub/deeper/vendor", "sub/deeper/vendor/vendor",
+		"vend/vendor", "vend/vendor/vendor",
+		// Another module, and what the go.mod ignores.
+		"nested", "nested/deep", "ign", "ign/below", "x/anyign", "x/anyign/deeper",
+	}
+	for _, d := range dirs {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(d), "b.go"), "package b\n")
+	}
+
+	out, err := runGo(context.Background(), goPath, root, env, "list", "-e", "-f", "{{.Dir}}", "./...")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var covered []string
+	for _, dir := range strings.Fields(string(out)) {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		covered = append(covered, filepath.ToSlash(rel))
+	}
+	slices.Sort(covered)
+
+	var walked []string
+	for _, file := range unreportedGoFiles(root, nil, newIgnoreRules(readIgnore(root))) {
+		walked = append(walked, path.Dir(file))
+	}
+	slices.Sort(walked)
+	if !slices.Equal(walked, covered) {
+		t.Errorf("the walk covers\n%s\nbut go list -e ./... reports\n%s", strings.Join(walked, "\n"), strings.Join(covered, "\n"))
+	}
+	if len(covered) < 10 {
+		t.Errorf("go list reported only %q: the module did not load", covered)
 	}
 }
 

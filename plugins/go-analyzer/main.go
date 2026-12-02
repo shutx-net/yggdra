@@ -210,7 +210,7 @@ func analyze(ctx context.Context, cfg config) (graph, error) {
 	if err != nil {
 		return graph{}, err
 	}
-	g.Diagnostics = diagnostics(rw, all, nodePkgs)
+	g.Diagnostics = diagnostics(rw, cfg.modulePath, newIgnoreRules(readIgnore(cfg.root)), all)
 	return g, nil
 }
 
