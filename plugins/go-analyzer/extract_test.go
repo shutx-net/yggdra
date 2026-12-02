@@ -93,12 +93,143 @@ func TestPackageDir(t *testing.T) {
 		{"example.com/app", "example.com/app/", "", true},
 		{"example.com/app", "example.com/other", "", true},
 		{"example.com/app", "fmt", "", true},
+
+		// The standard library, module std: the import path is the directory,
+		// because no import path of it starts with the module path.
+		{"std", "fmt", "fmt", false},
+		{"std", "net/http", "net/http", false},
+		{"std", "crypto/internal/fips140/aes", "crypto/internal/fips140/aes", false},
+		{"std", "", "", true},
+		// A module that is merely called std has packages below its path.
+		{"std", "std", ".", false},
+		{"std", "std/a/b", "a/b", false},
+		// The tools, module cmd: below the module path, as for any module.
+		{"cmd", "cmd/go", "go", false},
+		{"cmd", "cmd/go/internal/load", "go/internal/load", false},
+		{"cmd", "cmd", ".", false},
+		{"cmd", "fmt", "", true},
+		// Only the module std is special. Another module whose path merely
+		// begins with std or cmd is not.
+		{"stdlib", "fmt", "", true},
+		{"example.com/std", "fmt", "", true},
 	}
 	for _, tt := range tests {
 		got, err := packageDir(tt.module, tt.pkg)
 		if (err != nil) != tt.wantErr || got != tt.want {
 			t.Errorf("packageDir(%q, %q) = %q, %v; want %q, error: %v", tt.module, tt.pkg, got, err, tt.want, tt.wantErr)
 		}
+	}
+}
+
+// TestAnalyzed checks which packages belong to the analyzed code. The go
+// command gives the packages of the Go distribution (the modules std and cmd,
+// GOROOT/src and GOROOT/src/cmd) no module at all, so for those two modules the
+// analyzed code is what has no module, lies inside the root and outside its
+// vendor directory, and has an import path of that module. For any other
+// module, a package without a module is external, as before.
+func TestAnalyzed(t *testing.T) {
+	join := filepath.Join
+	sep := string(filepath.Separator)
+	stdRoot := join(sep, "goroot", "src")
+	cmdRoot := join(stdRoot, "cmd")
+	appRoot := join(sep, "work", "app")
+	appModule := &packages.Module{Path: "example.com/app", Main: true}
+	other := &packages.Module{Path: "golang.org/x/mod"}
+
+	tests := []struct {
+		name       string
+		modulePath string
+		root       string
+		p          *packages.Package
+		want       bool
+	}{
+		// std: no module, inside the root, not vendored.
+		{"std: fmt", "std", stdRoot, &packages.Package{PkgPath: "fmt", Dir: join(stdRoot, "fmt")}, true},
+		{"std: nested", "std", stdRoot, &packages.Package{PkgPath: "net/http", Dir: join(stdRoot, "net", "http")}, true},
+		{"std: unsafe", "std", stdRoot, &packages.Package{PkgPath: "unsafe", Dir: join(stdRoot, "unsafe")}, true},
+		{"std: the root itself", "std", stdRoot, &packages.Package{PkgPath: "std", Dir: stdRoot}, true},
+		{"std: a directory named vendor deeper down", "std", stdRoot, &packages.Package{PkgPath: "a/vendor/b", Dir: join(stdRoot, "a", "vendor", "b")}, true},
+		{"std: vendored", "std", stdRoot, &packages.Package{
+			PkgPath: "vendor/golang.org/x/net/dns/dnsmessage",
+			Dir:     join(stdRoot, "vendor", "golang.org", "x", "net", "dns", "dnsmessage"),
+		}, false},
+		{"std: vendor directory with another import path", "std", stdRoot, &packages.Package{PkgPath: "golang.org/x/net", Dir: join(stdRoot, "vendor", "golang.org", "x", "net")}, false},
+		{"std: import path vendor/ in another directory", "std", stdRoot, &packages.Package{PkgPath: "vendor/x", Dir: join(stdRoot, "x")}, false},
+		{"std: the vendor directory itself", "std", stdRoot, &packages.Package{PkgPath: "x", Dir: join(stdRoot, "vendor")}, false},
+		{"std: directory outside the root", "std", stdRoot, &packages.Package{PkgPath: "fmt", Dir: join(sep, "elsewhere", "fmt")}, false},
+		{"std: a name inside the root that starts with two dots", "std", stdRoot, &packages.Package{PkgPath: "x", Dir: join(stdRoot, "..x")}, true},
+		{"std: directory of a sibling with the same prefix", "std", stdRoot, &packages.Package{PkgPath: "fmt", Dir: stdRoot + "x" + sep + "fmt"}, false},
+		{"std: no directory", "std", stdRoot, &packages.Package{PkgPath: "fmt"}, false},
+		{"std: a package of another module", "std", stdRoot, &packages.Package{PkgPath: "example.org/dep", Dir: join(stdRoot, "dep"), Module: other}, false},
+		// A module that is merely called std is analyzed like any other module.
+		{"std: main module", "std", stdRoot, &packages.Package{PkgPath: "std/a", Dir: join(stdRoot, "a"), Module: &packages.Module{Path: "std", Main: true}}, true},
+		{"std: main module without a directory", "std", stdRoot, &packages.Package{PkgPath: "std/a", Module: &packages.Module{Path: "std", Main: true}}, false},
+
+		// cmd: no module, inside the root, not vendored, below cmd/.
+		{"cmd: go", "cmd", cmdRoot, &packages.Package{PkgPath: "cmd/go", Dir: join(cmdRoot, "go")}, true},
+		{"cmd: internal", "cmd", cmdRoot, &packages.Package{PkgPath: "cmd/internal/objabi", Dir: join(cmdRoot, "internal", "objabi")}, true},
+		// The go command gives the vendored packages of cmd an import path
+		// below cmd/vendor/, so only their directory keeps them out.
+		{"cmd: vendored without a module", "cmd", cmdRoot, &packages.Package{
+			PkgPath: "cmd/vendor/golang.org/x/mod/modfile",
+			Dir:     join(cmdRoot, "vendor", "golang.org", "x", "mod", "modfile"),
+		}, false},
+		{"cmd: vendored with a module", "cmd", cmdRoot, &packages.Package{
+			PkgPath: "cmd/vendor/golang.org/x/mod/modfile",
+			Dir:     join(cmdRoot, "vendor", "golang.org", "x", "mod", "modfile"),
+			Module:  other,
+		}, false},
+		{"cmd: vendored, with the import path of its own module", "cmd", cmdRoot, &packages.Package{
+			PkgPath: "golang.org/x/mod/modfile",
+			Dir:     join(cmdRoot, "vendor", "golang.org", "x", "mod", "modfile"),
+		}, false},
+		{"cmd: import path cmd/ under the vendor directory", "cmd", cmdRoot, &packages.Package{PkgPath: "cmd/x", Dir: join(cmdRoot, "vendor", "x")}, false},
+		{"cmd: import path of another module in the root", "cmd", cmdRoot, &packages.Package{PkgPath: "golang.org/x/mod/modfile", Dir: join(cmdRoot, "x")}, false},
+		{"cmd: the standard library, outside the root", "cmd", cmdRoot, &packages.Package{PkgPath: "fmt", Dir: join(stdRoot, "fmt")}, false},
+		{"cmd: the vendored standard library, outside the root", "cmd", cmdRoot, &packages.Package{PkgPath: "vendor/golang.org/x/net/idna", Dir: join(stdRoot, "vendor", "golang.org", "x", "net", "idna")}, false},
+		{"cmd: no directory", "cmd", cmdRoot, &packages.Package{PkgPath: "cmd/go"}, false},
+		{"cmd: main module", "cmd", cmdRoot, &packages.Package{PkgPath: "cmd/a", Dir: join(cmdRoot, "a"), Module: &packages.Module{Path: "cmd", Main: true}}, true},
+
+		// Every other module: the main module's packages with a directory.
+		{"other: main module", "example.com/app", appRoot, &packages.Package{PkgPath: "example.com/app/a", Dir: join(appRoot, "a"), Module: appModule}, true},
+		{"other: main module without a directory", "example.com/app", appRoot, &packages.Package{PkgPath: "example.com/app/a", Module: appModule}, false},
+		{"other: no module", "example.com/app", appRoot, &packages.Package{PkgPath: "example.com/app/a", Dir: join(appRoot, "a")}, false},
+		{"other: the standard library is external", "example.com/app", appRoot, &packages.Package{PkgPath: "fmt", Dir: join(stdRoot, "fmt")}, false},
+		{"other: no module, even with a std-like path", "example.com/app", appRoot, &packages.Package{PkgPath: "fmt", Dir: join(appRoot, "fmt")}, false},
+		{"other: another module", "example.com/app", appRoot, &packages.Package{PkgPath: "golang.org/x/mod/modfile", Dir: join(appRoot, "vendor", "golang.org", "x", "mod", "modfile"), Module: other}, false},
+		{"other: path that only starts with std", "stdlib", appRoot, &packages.Package{PkgPath: "fmt", Dir: join(appRoot, "fmt")}, false},
+		{"other: path that only ends with cmd", "example.com/cmd", appRoot, &packages.Package{PkgPath: "cmd/go", Dir: join(appRoot, "go")}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := scope{modulePath: tt.modulePath, root: tt.root}
+			if got := s.analyzed(tt.p); got != tt.want {
+				t.Errorf("scope{%q, %q}.analyzed(%q in %q, module %v) = %v, want %v", tt.modulePath, tt.root, tt.p.PkgPath, tt.p.Dir, tt.p.Module, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestModulesCalledStdAndCmd checks that a module of a user that is merely
+// called std or cmd is analyzed like any other: the go command assigns its
+// packages to the main module, and their dir is below the module path.
+func TestModulesCalledStdAndCmd(t *testing.T) {
+	for _, name := range []string{"std", "cmd"} {
+		t.Run(name, func(t *testing.T) {
+			dir := newModule(t, "module "+name+"\n\ngo 1.27.0\n")
+			writeFile(t, filepath.Join(dir, "a", "a.go"), "package a\n\nfunc F() {}\n")
+			nodes, _, diags := decodeStream(t, analyzeDir(t, dir, linuxAMD64))
+			if len(diags) != 0 {
+				t.Errorf("diagnostics = %v, want none", diags)
+			}
+			want := []node{
+				{Type: "node", ID: "go:" + name + "/a", Kind: kindPackage, Name: "a", Dir: "a"},
+				{Type: "node", ID: "go:" + name + "/a#F", Kind: kindFunction, Name: "F", Parent: "go:" + name + "/a", Loc: &location{File: "a/a.go", Line: 3, Col: 6}},
+			}
+			if !reflect.DeepEqual(nodes, want) {
+				t.Errorf("nodes = %+v, want %+v", nodes, want)
+			}
+		})
 	}
 }
 

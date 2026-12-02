@@ -107,6 +107,83 @@ func TestSubdirectory(t *testing.T) {
 	}
 }
 
+// TestStandardLibrary analyzes the standard library as the module std, which
+// is $(go env GOROOT)/src of the go command that the tests run. The go command
+// reports its packages without a module, which once gave an empty graph and no
+// diagnostic. It loads, parses, and type-checks the whole standard library, so
+// it takes about 3 s and 800 MiB, with an empty build cache too. The tools,
+// module cmd, take about 4 s and 1.6 GiB, so no test analyzes them;
+// TestAnalyzed covers their rule.
+//
+// The release of Go changes what the standard library holds, so the test checks
+// lower bounds and named packages only.
+func TestStandardLibrary(t *testing.T) {
+	goroot, _ := goDirs(t)
+	dir := filepath.Join(goroot, "src")
+	got := analyzeDir(t, dir, linuxAMD64)
+	checkSnapshot(t, got, dir)
+	if t.Failed() {
+		return
+	}
+
+	var head header
+	if err := json.Unmarshal([]byte(got[:strings.IndexByte(got, '\n')]), &head); err != nil {
+		t.Fatal(err)
+	}
+	if head.Context.Module != "std" {
+		t.Errorf("module = %q, want std", head.Context.Module)
+	}
+	nodes, _, diags := decodeStream(t, got)
+
+	for _, d := range diags {
+		if d.Severity == severityError {
+			t.Errorf("error diagnostic: %s", d.Message)
+		}
+	}
+	byID := make(map[string]node, len(nodes))
+	inModule, vendored := 0, 0
+	for _, n := range nodes {
+		byID[n.ID] = n
+		if n.Kind != kindPackage {
+			continue
+		}
+		if !n.External {
+			inModule++
+		}
+		if strings.HasPrefix(n.ID, "go:vendor/") {
+			vendored++
+			if !n.External {
+				t.Errorf("the vendored package %s is not external", n.ID)
+			}
+		}
+	}
+	if inModule <= 300 {
+		t.Errorf("%d package nodes of the module, want more than 300", inModule)
+	}
+	if vendored == 0 {
+		t.Errorf("no package node whose import path starts with vendor/, but net/http imports some")
+	}
+	for id, wantDir := range map[string]string{
+		"go:fmt":      "fmt",
+		"go:net/http": "net/http",
+		"go:unsafe":   "unsafe",
+		"go:os/exec":  "os/exec",
+	} {
+		n, ok := byID[id]
+		switch {
+		case !ok:
+			t.Errorf("no node %s", id)
+		case n.Kind != kindPackage || n.External || n.Dir != wantDir:
+			t.Errorf("%s = %+v, want a package of the module with dir %q", id, n, wantDir)
+		}
+	}
+	for _, id := range []string{"go:fmt#Println", "go:net/http#Client", "go:net/http#Client.Do"} {
+		if n, ok := byID[id]; !ok || n.External || n.Loc == nil {
+			t.Errorf("%s = %+v, want a declaration of the module", id, n)
+		}
+	}
+}
+
 func TestDeterministic(t *testing.T) {
 	for _, module := range []string{"basic", "calls"} {
 		t.Run(module, func(t *testing.T) {

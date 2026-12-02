@@ -30,24 +30,82 @@ func allPackages(roots []*packages.Package) []*packages.Package {
 	return all
 }
 
+// scope says which packages belong to the analyzed code of one run. It is made
+// once, from the main module's path and the module's root directory.
+type scope struct {
+	modulePath string
+	root       string // the module's root directory, absolute and cleaned
+}
+
 // analyzed reports whether p belongs to the analyzed code: it is in the
 // analyzed module and the go command reports its directory. Every other
 // package is external, whatever its import path.
-func analyzed(p *packages.Package) bool {
-	return p.Module != nil && p.Module.Main && p.Dir != ""
+//
+// A package is in the analyzed module when go/packages assigns it to the main
+// module. The go command assigns the packages of the Go distribution to no
+// module at all, so for the two modules of the distribution, std (GOROOT/src)
+// and cmd (GOROOT/src/cmd), a package without a module is in the analyzed
+// module when it is inside the root and outside the root's vendor directory
+// (see inDistribution). For every other module, a package without a module is
+// external.
+func (s scope) analyzed(p *packages.Package) bool {
+	if p.Dir == "" {
+		return false
+	}
+	if p.Module != nil {
+		return p.Module.Main
+	}
+	return s.inDistribution(p)
 }
 
-// nodePackages returns the analyzed packages that become nodes, in the order of
-// all: those with at least one Go file under the configuration, and those that
-// such a package imports, which have none. A directory that has only test files
-// or only excluded files, and that nothing imports, is not a node.
-func nodePackages(all []*packages.Package) []*packages.Package {
+// inDistribution reports whether p, which the go command assigns to no module,
+// is a package of the module std or cmd that this run analyzes: its directory
+// is the root or below it, but not the root's vendor directory or below it, and
+// its import path is one of the module. The import path of a package of cmd
+// starts with cmd/. A package of std has no common prefix, but those under
+// vendor/ are the standard library's vendored copies of other modules.
+//
+// It reads nothing but the module path, the root, and the package, so it
+// needs no environment variable and no GOROOT.
+func (s scope) inDistribution(p *packages.Package) bool {
+	switch s.modulePath {
+	case "std":
+		if strings.HasPrefix(p.PkgPath, "vendor/") {
+			return false
+		}
+	case "cmd":
+		if !strings.HasPrefix(p.PkgPath, "cmd/") {
+			return false
+		}
+	default:
+		return false
+	}
+	rel, err := filepath.Rel(s.root, filepath.Clean(p.Dir))
+	if err != nil {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	switch {
+	case rel == ".." || strings.HasPrefix(rel, "../"):
+		return false
+	case rel == "vendor" || strings.HasPrefix(rel, "vendor/"):
+		return false
+	}
+	return true
+}
+
+// nodePackages returns the packages that s.analyzed accepts and that become
+// nodes, in the order of all: those with at least one Go file under the
+// configuration, and those that such a package imports, which have none. A
+// directory that has only test files or only excluded files, and that nothing
+// imports, is not a node.
+func nodePackages(s scope, all []*packages.Package) []*packages.Package {
 	isNode := make(map[string]bool)
 	for _, p := range all {
-		if analyzed(p) && len(p.GoFiles) > 0 {
+		if s.analyzed(p) && len(p.GoFiles) > 0 {
 			isNode[p.PkgPath] = true
 			for _, q := range p.Imports {
-				if analyzed(q) {
+				if s.analyzed(q) {
 					isNode[q.PkgPath] = true
 				}
 			}
@@ -72,13 +130,21 @@ func packageName(p *packages.Package) string {
 }
 
 // packageDir is the dir of a package of the module: its import path relative to
-// the module path, or "." for the package at the module root.
+// the module path, or "." for the package at the module root. The module std is
+// the exception: no import path of the standard library starts with the module
+// path, and its packages lie at GOROOT/src/<import path>, so the dir of a
+// package of std is its import path, which is never empty. The general rule
+// comes first, so a module that is merely called std, whose packages lie below
+// its path, keeps it.
 func packageDir(modulePath, pkgPath string) (string, error) {
 	if pkgPath == modulePath {
 		return ".", nil
 	}
 	if rest, ok := strings.CutPrefix(pkgPath, modulePath+"/"); ok && rest != "" {
 		return rest, nil
+	}
+	if modulePath == "std" && pkgPath != "" {
+		return pkgPath, nil
 	}
 	return "", fmt.Errorf("package %q is not below the module path %q", pkgPath, modulePath)
 }

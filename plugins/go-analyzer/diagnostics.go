@@ -28,7 +28,7 @@ const excludedMessage = "excluded by the build configuration"
 // no loaded package imports it) are found by walking the root, with the
 // ignore rules of its go.mod. The writer sorts the diagnostics and drops exact
 // duplicates.
-func diagnostics(rw rewriter, modulePath string, ignore ignoreRules, all []*packages.Package) []diagnostic {
+func diagnostics(rw rewriter, s scope, ignore ignoreRules, all []*packages.Package) []diagnostic {
 	var out []diagnostic
 	for _, p := range all {
 		for _, e := range p.Errors {
@@ -49,7 +49,7 @@ func diagnostics(rw rewriter, modulePath string, ignore ignoreRules, all []*pack
 	for _, p := range all {
 		// Every analyzed package, a node or not: a directory that has only test
 		// files besides an excluded file is reported but is no node.
-		if !analyzed(p) {
+		if !s.analyzed(p) {
 			continue
 		}
 		// IgnoredFiles also lists ignored files that are not Go source, and
@@ -66,7 +66,7 @@ func diagnostics(rw rewriter, modulePath string, ignore ignoreRules, all []*pack
 		// go/packages cuts the path of the package at the space, so the load
 		// cannot say which directory it reported. The walk gives such a
 		// directory no warning, whatever its files are.
-		if module.CheckImportPath(path.Join(modulePath, path.Dir(file))) != nil {
+		if module.CheckImportPath(path.Join(s.modulePath, path.Dir(file))) != nil {
 			continue
 		}
 		excluded = append(excluded, filepath.Join(rw.root, filepath.FromSlash(file)))
