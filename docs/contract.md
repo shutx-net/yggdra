@@ -196,7 +196,7 @@ The core rejects a stream that breaks any rule in this document. It stops at the
 
 ## Limits
 
-The same limits apply to an analyzer's output and to a saved snapshot. They are parameters of the reader, so tests can exceed small limits without large fixtures. The defaults below were checked against the snapshots of two real projects, which stay far below them ([initial-plan.md §9](initial-plan.md#9-implementation-sequence) gives the measurements). Design Phase 3 checked them again against snapshots of the same two projects with `calls` edges: the longest line is 79,159 bytes of 16 MiB, the most records are 32,085 of 4,000,000, the largest stream is 9,718,452 bytes of 1 GiB, and the nesting depth is 3 of 8. The defaults stay as they are.
+The same limits apply to an analyzer's output and to a saved snapshot. They are parameters of the reader, so tests can exceed small limits without large fixtures. The defaults below were checked against the snapshots of two real projects, which stay far below them ([initial-plan.md §9](initial-plan.md#9-implementation-sequence) gives the measurements). Design Phase 3 checked them again against snapshots of the same two projects with `calls` edges: the longest line is 79,159 bytes of 16 MiB, the most records are 32,085 of 4,000,000, the largest stream is 9,718,452 bytes of 1 GiB, and the nesting depth is 3 of 8. Design Phase 4 checked them against the largest streams of its measurements, which are those of the Go distribution's module `cmd`: the longest line is 144,601 bytes of 16 MiB (0.86 %), the most records are 104,986 of 4,000,000 (2.6 %), the largest stream is 30,938,788 bytes of 1 GiB (2.9 %), and the nesting depth is 3 of 8. The defaults stay as they are.
 
 | Limit | Default |
 | --- | --- |

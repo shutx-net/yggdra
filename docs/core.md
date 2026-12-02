@@ -362,7 +362,7 @@ The edges of the roles are highlighted: orange on the side of what the selection
 
 ## Scripted Runs
 
-A script drives the program without a user. It feeds synthetic input frames to the code that real input reaches, checks what the program did after each step, and names the frames to write as PNG files. `--frames` and `--script` runs ignore the real keyboard and mouse, use a fixed frame time of 1/60 s, and do not ask for vsync. The interactive path (real mouse and keyboard, vsync, closing the window) is therefore not run by any script. The project owner's hands-on check of it was not performed: the owner chose to merge design Phase 2 without it ([initial-plan.md §9](initial-plan.md#9-implementation-sequence)), so it stays to be checked by hand.
+A script drives the program without a user. It feeds synthetic input frames to the code that real input reaches, checks what the program did after each step, and names the frames to write as PNG files. `--frames` and `--script` runs ignore the real keyboard and mouse, use a fixed frame time of 1/60 s, and do not ask for vsync. The interactive path (real mouse and keyboard, vsync, closing the window) is therefore not run by any script. Design Phases 2 and 3 did not get the project owner's hands-on check of it (the owner chose to merge design Phase 2 without it), and the owner performed it in Phase 4, on Wayland and on X11 ([initial-plan.md §9](initial-plan.md#9-implementation-sequence), Phase 4, has the outcome).
 
 | Script | Steps | Screenshots | Checks |
 | --- | --- | --- | --- |
