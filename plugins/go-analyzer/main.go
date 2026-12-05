@@ -158,6 +158,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(exitFailed, "cannot ask the go command for GOROOT and GOVERSION: %v", err)
 	}
+	// Before checkPlatform, so that a refused run starts no go list.
+	if err := checkGoRelease(goVersion, runtime.Version()); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
 	if err := checkPlatform(ctx, goPath, goroot, env); err != nil {
 		var unsupported *platformError
 		if errors.As(err, &unsupported) {

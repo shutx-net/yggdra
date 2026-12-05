@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -186,5 +188,54 @@ func TestCheckPlatform(t *testing.T) {
 	err = checkPlatform(context.Background(), goPath, goroot, env)
 	if err == nil || errors.As(err, &perr) {
 		t.Errorf("checkPlatform with an unusable GOCACHE = %v; want a plain error", err)
+	}
+}
+
+func TestCheckGoRelease(t *testing.T) {
+	const built = "go1.27.3"
+	const devel = "devel go1.28-abcdef Tue Nov 3 2026"
+
+	accepted := []string{
+		"go1.27.3", "go1.27.0", "go1.27.9", "go1.27rc1", "go1.27.3 X:nodwarf5",
+		"go1.26.5", "go1.21.0",
+	}
+	for _, v := range accepted {
+		if err := checkGoRelease(v, built); err != nil {
+			t.Errorf("checkGoRelease(%q, %q) = %v; want nil", v, built, err)
+		}
+	}
+
+	for _, v := range []string{"go1.28.0", "go1.28rc1", "go1.30", "go1.99.0"} {
+		err := checkGoRelease(v, built)
+		var newer *newerReleaseError
+		if !errors.As(err, &newer) {
+			t.Errorf("checkGoRelease(%q, %q) = %v; want a *newerReleaseError", v, built, err)
+			continue
+		}
+		for _, want := range []string{v, built, "newer Go release", "type checker", "Go 1.27 or older", "PATH"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("checkGoRelease(%q, %q) = %q; want it to contain %q", v, built, err, want)
+			}
+		}
+	}
+
+	for _, v := range []string{devel, "bad", ""} {
+		err := checkGoRelease(v, built)
+		var unknown *unknownReleaseError
+		if !errors.As(err, &unknown) {
+			t.Errorf("checkGoRelease(%q, %q) = %v; want a *unknownReleaseError", v, built, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "cannot tell the Go release of the go command from its version") ||
+			!strings.Contains(err.Error(), fmt.Sprintf("%q", v)) {
+			t.Errorf("checkGoRelease(%q, %q) = %q", v, built, err)
+		}
+	}
+
+	// An analyzer from a development build has no release to compare with.
+	for _, v := range append([]string{"go1.28.0", "go1.99.0", "bad", ""}, accepted...) {
+		if err := checkGoRelease(v, devel); err != nil {
+			t.Errorf("checkGoRelease(%q, %q) = %v; want nil", v, devel, err)
+		}
 	}
 }

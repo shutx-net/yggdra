@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -603,6 +604,86 @@ esac
 			}
 		})
 	}
+}
+
+// TestRunRefusesANewerGoCommand: a go command of a newer Go language version
+// than the one that built the analyzer stops the run before `go list`. The fake
+// go logs its arguments and answers the two `go env` queries; its `go list`
+// fails, so a run that gets past the check fails at checkPlatform.
+func TestRunRefusesANewerGoCommand(t *testing.T) {
+	builtWith := runtime.Version()
+	lang := version.Lang(strings.Fields(builtWith)[0])
+	if lang == "" {
+		t.Skipf("the analyzer was built with %q, a development build, which has no release to compare", builtWith)
+	}
+	patchOfSameRelease := lang + ".99" // go1.27.99 for go1.27.3
+
+	runFake := func(t *testing.T, goVersion string) (code int, stdout, stderr string, calls []string) {
+		t.Helper()
+		logPath := filepath.Join(t.TempDir(), "calls")
+		goroot := t.TempDir()
+		if err := os.Mkdir(filepath.Join(goroot, "src"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fakeGo(t, `echo "$@" >> `+shellQuote(logPath)+`
+if [ "$1" = list ]; then echo 'fake list refused' >&2; exit 1; fi
+case "$3" in
+GOMODCACHE) echo '{"GOCACHE":"/c","GOMODCACHE":"/m"}' ;;
+*) echo '{"GOROOT":"`+goroot+`","GOVERSION":"`+goVersion+`"}' ;;
+esac
+`)
+		code, stdout, stderr = runCLI("-goos", "linux", "-goarch", "amd64", newModule(t, plainGoMod))
+		logged, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code, stdout, stderr, strings.Split(strings.TrimSpace(string(logged)), "\n")
+	}
+
+	t.Run("a newer release", func(t *testing.T) {
+		code, stdout, stderr, calls := runFake(t, "go1.99.0")
+		if code != 1 || stdout != "" {
+			t.Errorf("exit = %d, stdout = %q; want 1 and nothing", code, stdout)
+		}
+		requireOneLine(t, stderr)
+		for _, want := range []string{"go1.99.0", builtWith, "newer Go release"} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+			}
+		}
+		want := []string{"env -json GOMODCACHE GOCACHE", "env -json GOROOT GOVERSION"}
+		if !slices.Equal(calls, want) {
+			t.Errorf("go commands = %q, want only %q (no list)", calls, want)
+		}
+	})
+
+	t.Run("a newer patch of the same release", func(t *testing.T) {
+		code, stdout, stderr, calls := runFake(t, patchOfSameRelease)
+		if code != 1 || stdout != "" {
+			t.Errorf("exit = %d, stdout = %q; want 1 and nothing", code, stdout)
+		}
+		requireOneLine(t, stderr)
+		if strings.Contains(stderr, "newer Go release") || !strings.Contains(stderr, "fake list refused") {
+			t.Errorf("stderr = %q, want the failure of the fake's go list, not a refusal", stderr)
+		}
+		if len(calls) != 3 || !strings.HasPrefix(calls[2], "list ") {
+			t.Errorf("go commands = %q, want the check to pass and `list` to run", calls)
+		}
+	})
+
+	t.Run("a version that names no release", func(t *testing.T) {
+		code, stdout, stderr, calls := runFake(t, "devel go1.99-abcdef Tue Nov 3 2026")
+		if code != 1 || stdout != "" {
+			t.Errorf("exit = %d, stdout = %q; want 1 and nothing", code, stdout)
+		}
+		requireOneLine(t, stderr)
+		if !strings.Contains(stderr, "cannot tell the Go release") {
+			t.Errorf("stderr = %q", stderr)
+		}
+		if len(calls) != 2 {
+			t.Errorf("go commands = %q, want no list", calls)
+		}
+	})
 }
 
 func TestRunFailedWrite(t *testing.T) {
