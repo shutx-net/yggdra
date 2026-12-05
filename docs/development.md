@@ -223,7 +223,7 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 
 ### CI
 
-[.github/workflows/check.yml](../.github/workflows/check.yml) runs the full check on GitHub Actions for every pull request and every push to `main`. On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, it runs `nix develop -c sh tools/check.sh`. It is the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 5.
+[.github/workflows/check.yml](../.github/workflows/check.yml) runs the full check on GitHub Actions for every pull request and every push to `main`. On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, it runs `nix develop -c sh tools/check.sh`. It is the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
 
 - The runner gets the dev shell from cache.nixos.org, about 750 MiB to download and 3 GiB unpacked, and builds nothing. Nothing is cached between runs: not the Nix store, not the Go module cache, and not the Go build cache.
 - The runner has no display and no GPU, which the full check does not need. Its `/bin/sh`, with which the tests of `core/plugin` and `core/yggdra` run their fake analyzers, is dash rather than bash. Those tests passed when run with dash from the pinned nixpkgs.
