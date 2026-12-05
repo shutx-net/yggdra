@@ -11,6 +11,9 @@ package snapshot
 
 import "core:mem"
 
+// The only schema_version that the reader accepts (docs/contract.md).
+SCHEMA_VERSION :: 0
+
 Node_Kind :: enum u8 {
 	Package,
 	Type,

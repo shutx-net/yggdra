@@ -283,10 +283,61 @@ test_help_is_not_an_error :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_version_is_not_an_error :: proc(t: ^testing.T) {
+	// Like help, version reads nothing after its own word: whatever follows is not checked.
+	for args in ([?][]string{{"version"}, {"--version"}, {"-version"}, {"version", "extra"}, {"--version", "view", "--frames", "x"}, {"-version", "--", "-h"}}) {
+		command, options, err := parse_args(args, WORK)
+		defer destroy_options(&options)
+		testing.expectf(t, err == nil, "%v: unexpected error %v", args, err)
+		testing.expectf(t, command == .Version, "%v: the command is %v", args, command)
+	}
+}
+
+@(test)
+test_the_version_line_names_the_program_and_the_release :: proc(t: ^testing.T) {
+	line := version_line()
+	defer delete(line)
+	testing.expect_value(
+		t,
+		line,
+		strings.concatenate({"yggdra ", version(), "\n"}, context.temp_allocator),
+	)
+	testing.expect(t, strings.has_prefix(line, "yggdra 0."), "a release of the 0.x series")
+	testing.expect(t, strings.has_suffix(line, "\n"), "the line ends with a line feed")
+	testing.expect(
+		t,
+		strings.count(line, "\n") == 1,
+		"one line only: the trailing white space of VERSION is cut",
+	)
+}
+
+// While the reader accepts only schema_version 0, a release is of the 0.x series (docs/contract.md,
+// Snapshots Kept Outside the Repository), and VERSION is `0.<n>.<n>`.
+@(test)
+test_the_version_is_of_the_0_x_series_while_the_schema_is_0 :: proc(t: ^testing.T) {
+	if snapshot.SCHEMA_VERSION != 0 {
+		return // the rule below is only for schema_version 0
+	}
+	number := version()
+	parts := strings.split(number, ".", context.temp_allocator)
+	if !testing.expectf(t, len(parts) == 3, "VERSION is %q: want 0.<n>.<n>", number) {
+		return
+	}
+	testing.expectf(t, parts[0] == "0", "VERSION is %q: the major number is 0", number)
+	for part in parts[1:] {
+		digits := part != ""
+		for c in part {
+			digits &&= c >= '0' && c <= '9'
+		}
+		testing.expectf(t, digits, "VERSION is %q: %q is not a number", number, part)
+	}
+}
+
+@(test)
 test_the_usage_names_the_commands_and_every_flag :: proc(t: ^testing.T) {
 	usage := usage_text()
 	defer delete(usage)
-	for want in ([?]string{"yggdra view <file>", "yggdra help", "--frames", "--screenshot", "--script", "--out-dir", "--width", "--height", "--max-seconds", "--view", "--select", "smoke", "pick", "panel", "tour", "calls", "bench (needs", "exit"}) {
+	for want in ([?]string{"yggdra view <file>", "yggdra help", "yggdra version", "--frames", "--screenshot", "--script", "--out-dir", "--width", "--height", "--max-seconds", "--view", "--select", "smoke", "pick", "panel", "tour", "calls", "bench (needs", "exit"}) {
 		testing.expectf(
 			t,
 			strings.contains(usage, want),

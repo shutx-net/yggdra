@@ -153,6 +153,8 @@ bin/yggdra scan <dir> --output <file>.jsonl -- -goos linux -goarch amd64  # save
 bin/yggdra view <file>.jsonl                                              # shows a saved snapshot
 env XDG_SESSION_TYPE=x11 bin/yggdra open <dir> -- -goos linux -goarch amd64   # the same on X11, through XWayland
 bin/yggdra help                                                           # the usage, with every flag
+bin/yggdra version                                                        # prints `yggdra 0.1.0`; the number is VERSION (see Version)
+bin/go-analyzer -version                                                  # prints `go-analyzer 0.1.0 (built with go1.27.3)`; the Go version is the one that built it
 ```
 
 - `<dir>` is a directory inside a Go module. Everything after `--` goes to the Go analyzer unchanged ([go-analyzer.md](go-analyzer.md#command-line)). The commands above fix the platform, so that the snapshot does not depend on the machine.
@@ -189,6 +191,21 @@ env XDG_SESSION_TYPE=x11 timeout 180 bin/yggdra view <file>.jsonl --script tour 
 - `--frames` and `--script` runs ignore the keyboard and the mouse, use a fixed frame time, and do not ask for vsync. They open a window on the desktop for a few seconds. Wrap every such run in `timeout`.
 - Save the standard output and the standard error of a run together (`> <name>.log 2>&1`), because raylib logs to standard output. A run that opened a window ends with `yggdra: frames=<n> mean_frame_ms=<x>`. `grep -h -E 'WARNING|ERROR' <name>.log` finds nothing on X11, and on Wayland only the lines of GLFW error 65548 ([raylib Under Nix](#raylib-under-nix)). A run whose GPU gives no vertex array for the faces of the boxes logs the `WARNING` line `the faces cannot be kept on the GPU, and are drawn one by one` on either platform, each time it makes the faces again, which is when the view state, the meaning, or the number of shown boxes changes (the key that [core.md](core.md#views) gives), not once, and it draws the same picture more slowly.
 - Read the screenshots. A script's checks say that the program did what it should, and only the screenshot shows what a user sees.
+
+### Version
+
+The file `VERSION` at the repository root is the single source of the release's number: one line, `0.1.0` now. While the contract is at `schema_version` 0, the number is of the 0.x series ([contract.md](contract.md#snapshots-kept-outside-the-repository)).
+
+- `yggdra` takes the number from `VERSION` when it is compiled (`#load` in `core/yggdra/version.odin`), so no copy of it exists in Odin source.
+- The Go analyzer writes the number as `analyzer.version` in the header of every snapshot. `go:embed` cannot reach a file outside the analyzer's module, so `analyzerVersion` in `plugins/go-analyzer/main.go` is a copy, and `TestVersionMatchesRepository` fails when it differs from `VERSION`.
+- Both numbers are fixed by the source: no build flag, build time, or git state changes them, and a plain `go build` and `odin build` give the right one.
+
+To change the version:
+
+1. Edit `VERSION` and the constant `analyzerVersion` in `plugins/go-analyzer/main.go`.
+2. Run `go test -run TestGolden -update .` in `plugins/go-analyzer`. It changes line 1 of the six golden snapshots and nothing else.
+3. Review the golden diff: `git diff fixtures/snapshots/golden` shows only `analyzer.version` on line 1 of each file.
+4. Run the full check ([Full Check](#full-check)). `core/view` compares the analyzer shown by the snapshot panel with `VERSION`, so it needs no edit. `fixtures/snapshots/valid` and `invalid` keep their own arbitrary analyzer versions, and the header that `stream_test.go` builds itself stays as it is.
 
 ### Dear ImGui
 

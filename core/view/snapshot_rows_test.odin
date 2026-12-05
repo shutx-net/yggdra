@@ -3,7 +3,11 @@ package view
 import "../graph"
 import "../snapshot"
 import "core:slice"
+import "core:strings"
 import "core:testing"
+
+@(private = "file")
+VERSION :: #load("../../VERSION", string)
 
 // Phase 6, cycle 4: the snapshot panel's rows.
 
@@ -135,7 +139,13 @@ test_a_snapshot_without_errors_is_complete :: proc(t: ^testing.T) {
 	info := snapshot_info_make(&g)
 	defer snapshot_info_destroy(&info)
 
-	testing.expect_value(t, info.analyzer, "go 0.0.0")
+	// The golden snapshots carry the release's version: VERSION at the repository root, compiled in
+	// (docs/development.md, Version).
+	testing.expect_value(
+		t,
+		info.analyzer,
+		strings.concatenate({"go ", strings.trim_space(VERSION)}, context.temp_allocator),
+	)
 	testing.expect(t, info.complete, "no error diagnostic: complete")
 	testing.expect_value(t, info.status, "complete")
 	testing.expect_value(t, info.errors, 0)

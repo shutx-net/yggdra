@@ -1,4 +1,4 @@
-{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{"build_tags":["alpha","zeta"],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.3","goarch":"arm64","goos":"windows","module":"example.com/basic"}}
+{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.1.0"},"context":{"build_tags":["alpha","zeta"],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.3","goarch":"arm64","goos":"windows","module":"example.com/basic"}}
 {"type":"node","id":"go:embed","kind":"package","name":"embed","external":true}
 {"type":"node","id":"go:example.com/basic","kind":"package","name":"basic","dir":"."}
 {"type":"node","id":"go:example.com/basic#Blank","kind":"function","name":"Blank","parent":"go:example.com/basic","loc":{"file":"extras.go","line":9,"col":6}}

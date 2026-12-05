@@ -8,6 +8,7 @@ Any change to this document changes the analyzer, its fixtures, and its tests in
 
 ```text
 <analyzer> [flags] <dir>
+<analyzer> -version
 ```
 
 | Flag | Meaning | Default |
@@ -15,10 +16,12 @@ Any change to this document changes the analyzer, its fixtures, and its tests in
 | `-goos <os>` | Target operating system | The host's |
 | `-goarch <arch>` | Target architecture | The host's |
 | `-tags <list>` | Extra build tags, separated by commas | None |
+| `-version` | Print `go-analyzer <version> (built with <go version>)` and a line feed on stdout, and exit 0. The version is the release's ([Root and Context](#root-and-context)), and the Go version is the one that built the analyzer, for example `go-analyzer 0.1.0 (built with go1.27.3)` | Off |
 
 - One run analyzes one module under one build configuration. The header records the configuration ([Root and Context](#root-and-context)).
 - v0 has no flag that allows downloads or cgo.
 - `<dir>` is resolved through symbolic links before the module is looked for, so the root and every position that the `go` command reports use the same real path.
+- `-version` takes no other flag and no `<dir>`: it analyzes nothing, and runs no `go` command. With any other flag or an argument it is an invalid argument.
 - Each element of the `-tags` list is non-empty and consists of letters, digits, `_`, and `.`. `-goos` and `-goarch` take lowercase letters and digits. A pair of `-goos` and `-goarch` that the `go` command does not support, such as `windows` and `riscv64`, is an invalid argument.
 
 ### Exit Status
@@ -26,6 +29,7 @@ Any change to this document changes the analyzer, its fixtures, and its tests in
 The contract says when an analyzer may fail ([contract.md](contract.md#process)). The Go analyzer exits with status `2` when the arguments are invalid:
 
 - the flags cannot be parsed, `-h` is given, or the number of arguments other than flags is not one;
+- `-version` is given together with another flag or with an argument (`-version` alone exits with status `0`);
 - `<dir>` does not exist or is not a directory;
 - a `-tags`, `-goos`, or `-goarch` value breaks the rules above, or the `go` command does not support the pair of `-goos` and `-goarch`.
 
@@ -82,7 +86,7 @@ The analyzer uses the first `go` command on `PATH`. It does not pass its own env
 ## Root and Context
 
 - `analyzer.name` is `go`.
-- `analyzer.version` is `0.0.0` while `schema_version` is `0`. It is never derived from the build time or from the state of a repository.
+- `analyzer.version` is the release's version: the content of the file `VERSION` at the root of the repository, `0.1.0` now. `main.go` keeps it as the constant `analyzerVersion`, because `go:embed` cannot reach a file outside the analyzer's module, and a test compares the constant with the file ([Tests](#tests)). It is never derived from the build time or from the state of a repository, and a plain `go build` gives it.
 - The root is the root directory of the module that contains `<dir>`.
 - `context` contains exactly these keys:
 
@@ -216,6 +220,7 @@ A position that the type checker writes inside its own message, as in `method T.
 - `TestAnalyzed` checks which packages belong to the analyzed code, over constructed packages: every case of the rule for `std` and `cmd` ([Packages](#packages)), and the rule of every other module. `TestStandardLibrary` analyzes `$(go env GOROOT)/src`, the module `std`, with `-goos linux -goarch amd64`: it loads the whole standard library, which takes about 3 s and 800 MiB with an empty build cache. It checks lower bounds and named packages only (more than 300 packages of the module, `go:fmt` with `dir` `fmt`, every `vendor/` package external, no `error` diagnostic), because the numbers follow the release of Go. `cmd` takes about 4 s and 1.6 GiB, so no test analyzes it.
 - A golden snapshot is never edited by hand. `go test -run TestGolden -update .` in `plugins/go-analyzer` rewrites the snapshots from the analyzer's output, and each change is reviewed against this document.
 - Golden tests pass `-goos` and `-goarch`, so the result does not depend on the machine that runs them.
+- `TestVersionMatchesRepository` fails when the constant `analyzerVersion` differs from `VERSION`. A change of `VERSION` changes line 1 of every golden snapshot, so they are regenerated in the same change ([development.md](development.md#version)).
 - `go_version` is the full version of the `go` command. A change of the pinned Go version therefore changes every golden snapshot, and they are regenerated in the same change.
 - The fixture modules need nothing outside the repository and the Go distribution. Their external code comes from the standard library, from a `replace` directive that points at a local directory, or from a `vendor` directory.
 - The analyzer's tests check that no `message` contains an absolute path, because the core cannot ([contract.md](contract.md#diagnostic)).

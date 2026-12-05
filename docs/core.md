@@ -177,6 +177,7 @@ Expanding and collapsing show a directory group, a package, a type, or an interf
 yggdra open <dir> [flags] [-- <analyzer flags>...]
 yggdra scan <dir> --output <file> [flags] [-- <analyzer flags>...]
 yggdra view <file> [flags]
+yggdra version
 yggdra help
 ```
 
@@ -187,7 +188,9 @@ yggdra help
 | `open` | Runs the analyzer on `<dir>`, validates its output, and shows the graph. With `--output`, it also saves the stream |
 | `scan` | Runs the analyzer, validates its output, and saves the stream. It opens no window |
 | `view` | Reads and validates a saved snapshot and shows the graph |
+| `version` | Prints `yggdra <version>` and a line feed on stdout, such as `yggdra 0.1.0`, and exits 0. `--version` and `-version` do the same |
 
+- `version`, like `help`, reads nothing after its own word, and prints nothing on stderr. The number is the content of the file `VERSION` at the repository root, read when the program is compiled, so no copy of it exists in the source ([development.md](development.md#version)). The analyzer's version is its own: `go-analyzer -version` ([go-analyzer.md](go-analyzer.md#command-line)).
 - The flags are written `--flag value`, `--flag=value`, or `-flag value`. The directory or the file is the one argument without a flag name. The usage lists it as `--path`, because `core:flags` names a positional by its field.
 - The command line is split at the first `--` before anything is read. What follows goes to the analyzer unchanged, even a word that looks like one of `yggdra`'s flags, a `-h`, or a second `--`. An empty tail is allowed for `open` and `scan`. `view` refuses a `--`, because it runs no analyzer. The core therefore knows none of the analyzer's flags.
 - The analyzer's argv is the analyzer, the words after `--`, and `<dir>` last, made absolute and cleaned, so that it can never be read as a flag.

@@ -50,7 +50,7 @@ func hostGoVersion(t *testing.T) string {
 
 // emptyStream is the stream of a module without packages.
 func emptyStream(module, goVersion, goos, goarch, buildTags string) string {
-	return `{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{` +
+	return `{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"` + analyzerVersion + `"},"context":{` +
 		fmt.Sprintf(`"build_tags":%s,"cgo_enabled":false,"downloads":false,"go_version":%q,"goarch":%q,"goos":%q,"module":%q`,
 			buildTags, goVersion, goarch, goos, module) +
 		`}}` + "\n" +
@@ -91,6 +91,47 @@ func TestRunPlainModule(t *testing.T) {
 	want := emptyStream("example.com/plain", hostGoVersion(t), runtime.GOOS, runtime.GOARCH, "[]")
 	if stdout != want {
 		t.Errorf("stdout =\n%s\nwant\n%s", stdout, want)
+	}
+}
+
+func TestVersionFlag(t *testing.T) {
+	code, stdout, stderr := runCLI("-version")
+	want := "go-analyzer " + analyzerVersion + " (built with " + runtime.Version() + ")\n"
+	if code != 0 || stdout != want || stderr != "" {
+		t.Errorf("-version: exit = %d, stdout = %q, stderr = %q; want 0, %q, and nothing", code, stdout, stderr, want)
+	}
+
+	// -version stands alone: with a directory or any other flag it is an
+	// invalid argument, and nothing reaches stdout.
+	dir := newModule(t, plainGoMod)
+	for _, args := range [][]string{
+		{"-version", dir},
+		{"-version", "-goos", "linux"},
+		{"-goarch", "amd64", "-version"},
+		{"-tags", "alpha", "-version"},
+		{"-version", "-version", dir},
+	} {
+		code, stdout, stderr := runCLI(args...)
+		if code != 2 || stdout != "" {
+			t.Errorf("%v: exit = %d, stdout = %q; want 2 and nothing", args, code, stdout)
+		}
+		requireOneLine(t, stderr)
+	}
+}
+
+// TestVersionMatchesRepository keeps analyzerVersion from being a second
+// source of the number: go:embed cannot reach VERSION, which lies outside this
+// module, so the constant is a copy, and this test compares the two.
+func TestVersionMatchesRepository(t *testing.T) {
+	data, err := os.ReadFile("../../VERSION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(data)); got != analyzerVersion {
+		t.Errorf("VERSION is %q but analyzerVersion is %q: change them together (docs/development.md, Version)", got, analyzerVersion)
+	}
+	if schemaVersion == 0 && !strings.HasPrefix(analyzerVersion, "0.") {
+		t.Errorf("analyzerVersion is %q: while schema_version is 0 the release is of the 0.x series", analyzerVersion)
 	}
 }
 

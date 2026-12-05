@@ -1,4 +1,4 @@
-{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.3","goarch":"amd64","goos":"linux","module":"example.com/calls"}}
+{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.1.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.3","goarch":"amd64","goos":"linux","module":"example.com/calls"}}
 {"type":"node","id":"go:errors","kind":"package","name":"errors","external":true}
 {"type":"node","id":"go:example.com/calls","kind":"package","name":"calls","dir":"."}
 {"type":"node","id":"go:example.com/calls#ConcreteCalls","kind":"function","name":"ConcreteCalls","parent":"go:example.com/calls","loc":{"file":"calls.go","line":83,"col":6}}
