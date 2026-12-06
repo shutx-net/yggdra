@@ -22,9 +22,12 @@
           packages = [
             pkgs.go_1_27
             pkgs.gopls
+            # Provides staticcheck, built with nixpkgs' default Go (docs/development.md#tool-versions).
+            pkgs.go-tools
             pkgs.odin
             # Also provides odinfmt.
             pkgs.ols
+            pkgs.shellcheck
           ];
           # nixpkgs' Odin links vendor:raylib against the system raylib instead of the bundled one.
           buildInputs = [ pkgs.raylib ];

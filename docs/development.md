@@ -10,7 +10,7 @@ nix develop
 
 With direnv, run `direnv allow` once. The shell then loads whenever you enter the repository.
 
-The shell provides Go, gopls, Odin, ols, odinfmt, and raylib. It sets `GOTOOLCHAIN=local`, so the `go` command never downloads another toolchain.
+The shell provides Go, gopls, staticcheck, Odin, ols, odinfmt, raylib, and shellcheck. It sets `GOTOOLCHAIN=local`, so the `go` command never downloads another toolchain.
 
 ## Tool Versions
 
@@ -19,6 +19,7 @@ The shell provides Go, gopls, Odin, ols, odinfmt, and raylib. It sets `GOTOOLCHA
 | Go | Minor version in `flake.nix` (`go_1_27`); patch version through `flake.lock` |
 | The older Go that the analyzer's tests also run the analyzer with (`YGGDRA_OLDER_GO`, [Go Analyzer](#go-analyzer)) | Minor version in `flake.nix` (`go_1_26`); patch version through `flake.lock` (1.26.11 on 2026-12-06) |
 | Odin, ols, odinfmt, raylib, gopls | The nixpkgs revision in `flake.lock` |
+| staticcheck (the package `go-tools`) and shellcheck | The nixpkgs revision in `flake.lock` (staticcheck 2026.2.2 and shellcheck 0.11.0 on 2026-12-06) |
 | zig, which compiles and links the release tarball ([Release](#release)) | The nixpkgs revision in `flake.lock` (0.17.1 on 2026-12-06) |
 | The official Go of the container in which [CI](#the-tarball-workflow) checks the release tarball | `GO_VERSION` and `GO_SHA256` in `.github/workflows/tarball.yml`, outside `flake.lock`; it must equal the flake's Go, and the workflow fails when it does not |
 | The AlmaLinux 8 image of that container | `IMAGE` in `.github/workflows/tarball.yml`, a digest, outside `flake.lock`; the packages that `dnf` installs in it are not pinned |
@@ -29,6 +30,7 @@ The shell provides Go, gopls, Odin, ols, odinfmt, and raylib. It sets `GOTOOLCHA
 - Odin releases may break source compatibility. Treat a lock update that changes Odin's version as a code change: read the release notes and rebuild everything.
 - `vendor:raylib` binds one raylib version, and linking a different one breaks the ABI without any error. The `raylib-binding` check in `nix flake check` fails when nixpkgs' raylib differs from the binding.
 - `tools/corecheck` parses Odin source with `core:odin/parser`, which comes with Odin and is pinned with it. A lock update that changes Odin can change what the parser accepts, so run the [rules check](#rules-check) again then.
+- nixpkgs builds staticcheck with its own default Go, not with the Go of the first row. Both were go1.27.3 on 2026-12-06, and `go version -m "$(command -v staticcheck)"` prints it. That Go must not be older than the pinned one: on 2026-12-06, a staticcheck built with go1.26.11 failed on the analyzer, with go1.27.3 on `PATH`, at a type error in the standard library of go1.27.3 (`unknown field rfd in struct literal of type splicePipe`). When a lock update or a move of the pinned Go leaves staticcheck's Go behind, the `staticcheck` step of the [full check](#full-check) can fail like that.
 
 After changing `flake.nix` or `flake.lock`, run:
 
@@ -51,6 +53,7 @@ go build -o ../../bin/go-analyzer .  # writes bin/go-analyzer, where yggdra look
 go test ./...
 go test -count=1 ./...             # the same, ignoring the test cache
 go vet ./...
+staticcheck ./...                  # staticcheck's default checks, the tests too
 go mod tidy -diff                  # prints what tidy would change in go.mod and go.sum, and writes nothing
 gofmt -l .                         # lists the files that need formatting
 gofmt -w .                         # formats them
@@ -60,6 +63,7 @@ go test -run TestGolden -update .  # rewrites the golden snapshots
 - `go test` builds no analyzer binary. The tests run the real `go` command on the fixture modules and on temporary modules, and they need no network and nothing outside the dev shell and the repository. The golden tests fix `-goos` and `-goarch`, so they pass on any host.
 - `TestStandardLibrary` analyzes the whole standard library, `$(go env GOROOT)/src`, in the test process. It takes about 3 s and 800 MiB of memory, with an empty build cache too, and it is the heaviest test of the module ([go-analyzer.md](go-analyzer.md#tests)).
 - The dev shell sets `YGGDRA_OLDER_GO` to the `go` command of Go 1.26, which is not on `PATH`. The tests whose names start with `TestOlderGoRelease` run the analyzer with it: the golden cases on a copy of the fixtures lowered to Go 1.26, the standard library of Go 1.26, and the rules of `./...` ([go-analyzer.md](go-analyzer.md#tests)). They add about 3 s, and they are skipped without the variable. When the pinned Go moves to a new minor release, move this one too, to the release before it.
+- The module has no `staticcheck.conf`, so `staticcheck` runs its default checks. It keeps a cache in `~/.cache/staticcheck`, outside the repository, as `go` keeps its build cache. A finding is fixed in the code or, when it is wrong, silenced on its line with a `//lint:ignore <check> <reason>` comment.
 - The test cache does not see `fixtures/`, which lies outside the analyzer's module. After changing anything there, run `go test -count=1 ./...`.
 - Golden snapshots are never edited by hand, and each change made by `-update` is reviewed against [go-analyzer.md](go-analyzer.md#tests). Every golden snapshot records the full version of the `go` command as `go_version`, so a change of the pinned Go version (see Tool Versions) changes all of them. Regenerate them in the same change.
 - The analyzer's own dependencies, `golang.org/x/mod` and `golang.org/x/tools`, resolve from the module cache. The first build or test on a machine that lacks them fetches them from the module proxy, and nothing else in these commands uses the network. `go mod tidy -diff` checks `go.mod` and `go.sum`. Tidy also loads the tests of dependencies, so `go.sum` lists `github.com/google/go-cmp`, which only the tests of `golang.org/x/tools` import. With `GOPROXY=off`, the check works only when the module cache holds that module.
@@ -225,6 +229,16 @@ To change the version:
 - Each frame goes: input, Dear ImGui's new frame, the panels, `imgui.Render`, the camera, hover and click, the 3D scene, the labels, the Dear ImGui draw, the screenshot, `EndDrawing`. So the screenshots show the panels.
 - While Dear ImGui wants the mouse (the pointer is over a panel, or a click started there), the camera ignores the mouse. While it wants the keyboard (the search input is active), the camera ignores keys. In the search input, Escape returns the text to its value when the input became active and ends the editing, and Enter ends the editing and keeps the text. Neither reaches the program, and Escape never closes it.
 
+## Shell Scripts
+
+```bash
+find . -name '.?*' -prune -o -name '*.sh' -type f -exec shellcheck {} +   # from the repository root, inside the dev shell
+```
+
+- This runs shellcheck on every `*.sh` file of the repository: the scripts of `tools/`, `third_party/build-imgui.sh`, and the fake analyzers in `core/plugin/testdata`. It skips hidden files and directories, which hold git's files and, in a checkout that has them, other worktrees with their own copies of the scripts (such as `.claude/worktrees/`).
+- Every script starts with `#!/bin/sh`, so shellcheck checks it as a POSIX shell script. It runs with its default options, so a finding of any level fails, `info` and `style` too. A finding is fixed in the script or, when it is wrong, silenced with a `# shellcheck disable=<code>` comment that says why.
+- Shell code that is not in a `*.sh` file is not checked: the `run` steps of the workflows and the script of the `raylib-binding` check in `flake.nix`.
+
 ## Full Check
 
 ```bash
@@ -234,15 +248,15 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 
 `tools/check.sh` runs every check of this document that needs neither a display nor anything outside the repository and the Go module proxy, and exits with status 1 when any of them fails. It is the one list of what the full check runs, and [CI](#ci) runs it for every pull request and every push to `main`. The sections above give each command for running it alone.
 
-- It runs these steps in this order: `gofmt`, `go-vet`, `go-test`, and `go-mod-tidy` (`gofmt -l`, `go vet`, `go test -count=1`, and `go mod tidy -diff` of the [Go analyzer](#go-analyzer)); `build-imgui`, `go-build`, and `odin-build` (the commands of [Build](#build) in their order); `test-list` (below); `odin-test-<package>`, with the package's path, for each of the eight packages of [Test](#test); `odin-test-core/plugin-analyzer` and `odin-test-core/yggdra-analyzer` (the two `YGGDRA_ANALYZER` runs, with the `bin/go-analyzer` that `go-build` wrote); and `odinfmt` (the loop of [Format](#format)).
+- It runs these steps in this order: `gofmt`, `go-vet`, `staticcheck`, `go-test`, and `go-mod-tidy` (`gofmt -l`, `go vet`, `staticcheck`, `go test -count=1`, and `go mod tidy -diff` of the [Go analyzer](#go-analyzer)); `build-imgui`, `go-build`, and `odin-build` (the commands of [Build](#build) in their order); `test-list` (below); `odin-test-<package>`, with the package's path, for each of the eight packages of [Test](#test); `odin-test-core/plugin-analyzer` and `odin-test-core/yggdra-analyzer` (the two `YGGDRA_ANALYZER` runs, with the `bin/go-analyzer` that `go-build` wrote); `odinfmt` (the loop of [Format](#format)); and `shellcheck` (the command of [Shell Scripts](#shell-scripts)).
 - Three problems that the commands above only print fail the check: a file that `gofmt -l` lists, a file that the format loop lists, and a leak or a bad free in an Odin test. The script passes `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` to every `odin test`. It also passes `-out:` with a temporary directory, so a failed test run leaves no executable in the tree.
-- `test-list` fails when a directory under `core/` or `tools/` holds a `_test.odin` file and is not in the script's list of packages, because the tests of such a package would never run. A package that gets tests is added to the script and to [Test](#test) in the same change.
+- `test-list` fails when a directory under `core/` or `tools/` holds a `_test.odin` file and is not in the script's list of packages, because the tests of such a package would never run. A package that gets tests is added to the script and to [Test](#test) in the same change. For the same reason, `shellcheck` fails when it finds no script.
 - It keeps going after a failure. For each step it prints `check.sh: == <step>`, then `check.sh: ok <step> (<n>s)` or `check.sh: FAILED <step> (<n>s)`. The last line is `check.sh: all checks passed`, or `check.sh: failed:` followed by every failed step. A step that needs a failed one fails too, like the tests after a failed build.
-- Outside the dev shell it stops before the first step with `check.sh: <tool> not found; run this inside the dev shell: nix develop -c sh tools/check.sh`, naming the first of `go`, `gofmt`, `odin`, `odinfmt`, and `g++` that is missing, or with `check.sh: YGGDRA_OLDER_GO is not set; ...` when the [older Go](#go-analyzer) is missing, because without it the tests of the analyzer with that release would pass by being skipped. Its first line names the versions of Go, Odin, and the older Go.
+- Outside the dev shell it stops before the first step with `check.sh: <tool> not found; run this inside the dev shell: nix develop -c sh tools/check.sh`, naming the first of `go`, `gofmt`, `staticcheck`, `odin`, `odinfmt`, `g++`, and `shellcheck` that is missing, or with `check.sh: YGGDRA_OLDER_GO is not set; ...` when the [older Go](#go-analyzer) is missing, because without it the tests of the analyzer with that release would pass by being skipped. Its first line names the versions of Go, Odin, and the older Go.
 - It writes what Build writes (`bin/go-analyzer`, `bin/yggdra`, and the Dear ImGui library, which `.gitignore` ignores) and everything else to a temporary directory that it removes. It needs no git, so it runs in a copy made by `git archive` too.
 - It uses the network only as [Go Analyzer](#go-analyzer) says: the module proxy, for the analyzer's dependencies and for `go-cmp`, which `go mod tidy -diff` needs.
 - It takes about a minute when the dev shell is already in the Nix store, and the Dear ImGui build is about half of that.
-- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; the [release](#release) build, which needs the release shell and takes its own time; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); or any check of the links in the Markdown files.
+- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; the [release](#release) build, which needs the release shell and takes its own time; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); a lint of the shell code that is not in a `*.sh` file ([Shell Scripts](#shell-scripts)); or any check of the links in the Markdown files.
 - A change to a command above that the script also runs changes the script in the same change, and a change to the script changes this section.
 
 ### CI

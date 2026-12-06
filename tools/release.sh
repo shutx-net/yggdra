@@ -264,9 +264,10 @@ check_raylib_notices() {
 }
 
 # After the build: the headers that the compiler read are those that the list marks as built, and every
-# Wayland protocol file made its generated code.
+# Wayland protocol file made its generated code. The tr splits the compiler's .d files at spaces and
+# backslashes: '[\n*]' is a line feed for each character of the first set.
 check_raylib_built() {
-	cat "$raylib"/src/*.d | tr -s ' \\' '\n\n' | sed -n 's|^.*/src/||; /^external\//p' | grep -v '^external/glfw/' | LC_ALL=C sort -u >"$tmp/read.out"
+	cat "$raylib"/src/*.d | tr -s '\\ ' '[\n*]' | sed -n 's|^.*/src/||; /^external\//p' | grep -v '^external/glfw/' | LC_ALL=C sort -u >"$tmp/read.out"
 	awk -F'|' '$2 == "yes" && $1 !~ /\.xml$/ { print $1 }' "$tmp/entries.out" | LC_ALL=C sort >"$tmp/marked.out"
 	if ! cmp -s "$tmp/marked.out" "$tmp/read.out"; then
 		LC_ALL=C comm -23 "$tmp/marked.out" "$tmp/read.out" | sed 's|^|release.sh: marked built in raylib-external.list, but the compiler did not read it: |' >&2
