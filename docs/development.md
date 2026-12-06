@@ -290,7 +290,7 @@ What it covers, and what it does not:
 nix develop .#release -c sh tools/release.sh   # from any directory in the repository
 ```
 
-This builds `dist/yggdra-<VERSION>-linux-x86_64.tar.gz` and `dist/yggdra-<VERSION>-linux-x86_64.tar.gz.sha256` from the committed tree and prints their path and checksum. `<VERSION>` is the file [VERSION](#version). `.gitignore` ignores `dist/`. Nothing is published: no tag, no GitHub Release, and no upload.
+This builds `dist/yggdra-<VERSION>-linux-x86_64.tar.gz` and `dist/yggdra-<VERSION>-linux-x86_64.tar.gz.sha256` from the committed tree and prints their path and checksum. `<VERSION>` is the file [VERSION](#version). `.gitignore` ignores `dist/`. The command publishes nothing: [Publishing](#publishing) is a separate step.
 
 It needs Nix and the network on a first run, as [Build](#build) does. The release shell comes from the Nix cache, and so do the source archives that its `YGGDRA_*` variables name: raylib, Odin (151 MiB, for its license), Go, zig, and glibc (for their license texts). The Go module proxy gives the analyzer's modules. Later runs need nothing but the store and the module cache. The release shell is the second dev shell of `flake.nix`, for `x86_64-linux` only. It holds the same Go and Odin as the default shell, and zig, `wayland-scanner`, `make`, binutils, and git. It has no package: the flake gains a shell and nothing else.
 
@@ -395,6 +395,19 @@ These are the facts of the runs on this machine (16 CPUs, with the release shell
 - `yggdra` has the NEEDED entries `libm.so.6`, `libc.so.6`, `ld-linux-x86-64.so.2`, `libpthread.so.0`, and `libdl.so.2`, and references `GLIBC_2.27` at most. 2.28 is the target that zig links against, and the promised floor. `go-analyzer -version` prints `go-analyzer 0.1.0 (built with go1.27.3)`.
 - The ten screenshots of `view fixtures/snapshots/golden/calls.jsonl --script calls` from the tarball's `yggdra` are byte for byte the same as those of the dev build `bin/yggdra`, on Wayland and on X11.
 - Two runs of the script give tarballs that differ in `yggdra` alone: Odin stores the absolute path of every source file, with the random name of the temporary directory, in the program (53 strings in the run that was looked at). Everything else, `go-analyzer` included, is the same. The tarball is therefore not reproducible bit for bit yet; a fixed build path would make it so.
+
+### Publishing
+
+A release is published by hand, from the machine that builds it. No workflow publishes: [`tarball.yml`](#the-tarball-workflow) builds and checks a tarball and uploads nothing. The project owner decides when a number is published. For the number `<VERSION>`:
+
+1. The number is in `VERSION` on `main` ([Version](#version)), and `check` and `tarball` passed on that commit.
+2. In a checkout of exactly that commit, with no change to tracked files, run the command of [Release](#release). The tarball comes from `git archive HEAD`, so `git rev-parse HEAD` must print the commit that the tag will name.
+3. Run [`tools/release-check.sh`](#checks-without-nix) on that tarball on a distribution without Nix. CI checked a tarball of the same tree, but the build is not reproducible bit for bit, so the file that is uploaded must be checked itself.
+4. Tag the commit and push the tag: `git tag -a v<VERSION> -m "yggdra <VERSION>" <commit>`, then `git push origin v<VERSION>`.
+5. Make a draft release with the tarball and its checksum file: `gh release create v<VERSION> --verify-tag --draft --title "yggdra <VERSION>" --notes-file <notes> dist/yggdra-<VERSION>-linux-x86_64.tar.gz dist/yggdra-<VERSION>-linux-x86_64.tar.gz.sha256`. `--verify-tag` stops when the tag is not on GitHub, so `gh` cannot make a tag of its own.
+6. Download the draft's two files into an empty directory with `gh release download v<VERSION> --dir <dir>`, and check them there with `sha256sum -c yggdra-<VERSION>-linux-x86_64.tar.gz.sha256`. The checksum file names the tarball without a directory, so the check runs in the directory of the two files. Then publish the draft: `gh release edit v<VERSION> --draft=false`.
+
+The notes say what the release needs (the README's What It Needs), the tarball's SHA-256, what a release promises about snapshots ([contract.md](contract.md#snapshots-kept-outside-the-repository)), and what the checks did not cover.
 
 ## Viewer Spike
 

@@ -2,7 +2,7 @@
 
 yggdra is a local-first, native tool for exploring and auditing the architecture of a Go module. An analyzer records the packages, imports, declarations, and calls of the module with their source sites. A viewer shows them in 2D and in 3D, with the import layer as height. Everything runs on your machine, and nothing is sent anywhere.
 
-The release is 0.x. While the data contract is at `schema_version` 0, a release reads the snapshots that the same release wrote, and no more ([the promise](docs/contract.md#snapshots-kept-outside-the-repository)). No release has been published yet. The documents linked below live in the source repository, not in the tarball.
+The release is 0.x. While the data contract is at `schema_version` 0, a release reads the snapshots that the same release wrote, and no more ([the promise](docs/contract.md#snapshots-kept-outside-the-repository)). Releases are on [GitHub Releases](https://github.com/shutx-net/yggdra/releases), each with the tarball and its SHA-256. The documents linked below live in the source repository, not in the tarball.
 
 ## What It Needs
 
@@ -17,10 +17,11 @@ The release is 0.x. While the data contract is at `schema_version` 0, a release 
 
 ## Install
 
-1. Unpack the tarball anywhere: `tar xzf yggdra-<version>-linux-x86_64.tar.gz`.
-2. Keep `yggdra` and `go-analyzer` in the same directory. `yggdra` finds the analyzer next to its own file, and never searches `PATH`.
-3. Optionally link `yggdra` into a directory on `PATH`, for example `ln -s "$PWD/yggdra-<version>-linux-x86_64/yggdra" ~/.local/bin/yggdra`. The analyzer is looked for next to the real file, so a symbolic link works.
-4. Check it with `yggdra version`, which prints `yggdra <version>`.
+1. Download `yggdra-<version>-linux-x86_64.tar.gz` and `yggdra-<version>-linux-x86_64.tar.gz.sha256` of a release from [GitHub Releases](https://github.com/shutx-net/yggdra/releases) into one directory, and check the tarball there with `sha256sum -c yggdra-<version>-linux-x86_64.tar.gz.sha256`.
+2. Unpack the tarball anywhere: `tar xzf yggdra-<version>-linux-x86_64.tar.gz`.
+3. Keep `yggdra` and `go-analyzer` in the same directory. `yggdra` finds the analyzer next to its own file, and never searches `PATH`.
+4. Optionally link `yggdra` into a directory on `PATH`, for example `ln -s "$PWD/yggdra-<version>-linux-x86_64/yggdra" ~/.local/bin/yggdra`. The analyzer is looked for next to the real file, so a symbolic link works.
+5. Check it with `yggdra version`, which prints `yggdra <version>`.
 
 To uninstall, remove the directory and the link.
 
@@ -57,7 +58,7 @@ In the window, drag with the left button to pan in 2D and to orbit in 3D, with t
 - [docs/core.md](docs/core.md): the command line, the viewer, and its input.
 - [docs/contract.md](docs/contract.md): the snapshot format that the analyzer writes and the viewer reads.
 - [docs/go-analyzer.md](docs/go-analyzer.md): what the Go analyzer loads and records.
-- [docs/development.md](docs/development.md): the development environment, the checks, and the release build.
+- [docs/development.md](docs/development.md): the development environment, the checks, the release build, and how a release is published.
 - [docs/initial-plan.md](docs/initial-plan.md): the design and the record of each phase.
 - [third_party/README.md](third_party/README.md): the vendored code, with its licenses.
 - [LICENSE](LICENSE): MIT. The tarball's `THIRD-PARTY-NOTICES.md` names the licenses of the code that the programs contain.
