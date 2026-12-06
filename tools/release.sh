@@ -83,15 +83,19 @@ check_yggdra() {
 		fail "$file: it needs GLIBC_$newest, newer than the floor GLIBC_$glibc_floor: $(grep "GLIBC_$newest" "$tmp/symbols.out" | sed 's/.* //' | head -n 3 | tr '\n' ' ')"
 	fi
 
-	# yggdra is built for x86-64-v2, which has no AVX. Every VEX or EVEX instruction (AVX, AVX2, FMA, AVX-512,
-	# also the scalar ones such as vfmadd213ss or vdivsd, which use only %xmm registers) has a mnemonic that
-	# starts with 'v'. The only other x86-64 mnemonics that start with 'v' are verr and verw (which are not
-	# VEX), and the virtualization instructions vm*, which no user program holds. In the listing, a
-	# tab follows the address, and the mnemonic is the first word after it.
+	# yggdra is built for x86-64-v2, so it must hold no instruction that only x86-64-v3 and later CPUs have.
+	# AVX, AVX2, FMA, and AVX-512 instructions, also the scalar ones such as vfmadd213ss or vdivsd, which use
+	# only %xmm registers, have a mnemonic that starts with 'v'. The only other x86-64 mnemonics that start
+	# with 'v' are verr and verw, and the virtualization instructions vm*, which no user program holds. The
+	# integer instructions of x86-64-v3 have names of their own: those of BMI1 and BMI2 (andn, bextr, blsi,
+	# blsmsk, blsr, bzhi, mulx, pdep, pext, rorx, sarx, shlx, shrx), lzcnt, and movbe. tzcnt is not among
+	# them: it is `rep bsf`, which older CPUs run as bsf, and compilers emit it for x86-64-v2 too. In the
+	# listing, a tab follows the address, and the mnemonic is the first word after it.
 	objdump -d --no-show-raw-insn "$file" >"$tmp/disassembly.out"
-	if awk -F'\t' 'NF >= 2 { split($2, word, " "); if (word[1] ~ /^v/ && word[1] !~ /^ver[rw]$/) { if (!n) first = $0; n++ } }
+	if awk -F'\t' 'NF >= 2 { split($2, word, " "); m = word[1]
+			if ((m ~ /^v/ && m !~ /^ver[rw]$/) || m ~ /^(andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx|lzcnt|movbe)$/) { if (!n) first = $0; n++ } }
 		END { if (n) printf "%d instructions, the first is%s\n", n, first; exit !n }' "$tmp/disassembly.out" >"$tmp/vex.out"; then
-		fail "$file: the code has VEX instructions (AVX), which x86-64-v2 CPUs lack: $(sed 's/[[:space:]]\{1,\}/ /g' "$tmp/vex.out")"
+		fail "$file: the code has instructions of x86-64-v3 (AVX, FMA, BMI, LZCNT, or MOVBE), which x86-64-v2 CPUs lack: $(sed 's/[[:space:]]\{1,\}/ /g' "$tmp/vex.out")"
 	fi
 }
 

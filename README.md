@@ -11,7 +11,7 @@ The release is 0.x. While the data contract is at `schema_version` 0, a release 
   - X11: `libX11.so.6`, and `libGLX.so.0` or `libGL.so.1`.
   - Wayland: `libwayland-client.so.0`, `libwayland-cursor.so.0`, `libwayland-egl.so.1`, `libxkbcommon.so.0`, and `libEGL.so.1`.
   - Some more X libraries (Xrandr, Xinerama, Xcursor, Xi) only improve a feature. The full list is in [docs/development.md](docs/development.md#libraries).
-- For `open` and `scan`, a `go` command on `PATH` of Go 1.27 or older. A newer one is refused, with the reason ([docs/go-analyzer.md](docs/go-analyzer.md#the-go-release)). The analyzer downloads nothing, so the dependencies of the module must be in the module cache already: run `go mod download` in the module first.
+- For `open` and `scan`, a `go` command on `PATH` of Go 1.27 or older. A newer one is refused, with the reason ([docs/go-analyzer.md](docs/go-analyzer.md#the-go-release)). The release was tested with Go 1.27.3; an older Go is expected to work but was not tested. The analyzer downloads nothing, so the dependencies of the module must be in the module cache already: run `go mod download` in the module first.
 
 `view` and `scan` do not need each other. `scan` opens no window, and `view` runs no analyzer.
 
