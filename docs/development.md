@@ -19,6 +19,8 @@ The shell provides Go, gopls, Odin, ols, odinfmt, and raylib. It sets `GOTOOLCHA
 | Go | Minor version in `flake.nix` (`go_1_27`); patch version through `flake.lock` |
 | Odin, ols, odinfmt, raylib, gopls | The nixpkgs revision in `flake.lock` |
 | zig, which compiles and links the release tarball ([Release](#release)) | The nixpkgs revision in `flake.lock` (0.17.1 on 2026-12-06) |
+| The official Go of the container in which [CI](#the-tarball-workflow) checks the release tarball | `GO_VERSION` and `GO_SHA256` in `.github/workflows/tarball.yml`, outside `flake.lock`; it must equal the flake's Go, and the workflow fails when it does not |
+| The AlmaLinux 8 image of that container | `IMAGE` in `.github/workflows/tarball.yml`, a digest, outside `flake.lock`; the packages that `dnf` installs in it are not pinned |
 | The raylib source that the release shell builds, `pkgs.raylib.src` (6.2, with its bundled GLFW 3.5.1), and the Odin, Go, zig, and glibc source archives that it takes license texts from | The nixpkgs revision in `flake.lock` |
 
 `nix flake update` moves nixpkgs, and with it every tool except the Go minor version.
@@ -242,7 +244,11 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 
 ### CI
 
-[.github/workflows/check.yml](../.github/workflows/check.yml) runs the full check on GitHub Actions for every pull request and every push to `main`. On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, it runs `nix develop -c sh tools/check.sh`. It is the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
+Two workflows run on GitHub Actions for every pull request and every push to `main`. [.github/workflows/check.yml](../.github/workflows/check.yml) (`check`) runs the full check. [.github/workflows/tarball.yml](../.github/workflows/tarball.yml) (`tarball`) builds the release tarball and checks it on a distribution without Nix ([The Tarball Workflow](#the-tarball-workflow)). They are the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
+
+#### The Check Workflow
+
+On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, `check.yml` runs `nix develop -c sh tools/check.sh`.
 
 - The runner gets the dev shell from cache.nixos.org, about 750 MiB to download and 3 GiB unpacked, and builds nothing. Nothing is cached between runs: not the Nix store, not the Go module cache, and not the Go build cache.
 - The runner has no display and no GPU, which the full check does not need. Its `/bin/sh`, with which the tests of `core/plugin` and `core/yggdra` run their fake analyzers, is dash rather than bash. Those tests passed when run with dash from the pinned nixpkgs.
@@ -250,7 +256,32 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 - A new push to a pull request cancels the check that is still running for it. Every push to `main` is checked. A run stops after 30 minutes.
 - Each action is pinned to the full SHA of the commit of a release tag, with the tag in a comment. To move to another release, `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` gives the tag's object. When its type is `tag`, `gh api repos/<owner>/<repo>/git/tags/<sha>` gives the commit. Change the SHA and the comment together.
 - `cachix/install-nix-action` installs the Nix version that it pins (2.36.0 for v32.1.0), which can differ from the Nix of a local machine.
-- CI runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either. Among those are `nix flake check --all-systems` and any check of the links in the Markdown files. Run them by hand when they apply.
+- `check.yml` runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either, apart from the release build and the check of the tarball, which `tarball.yml` runs. Among those that no workflow runs are `nix flake check --all-systems` and any check of the links in the Markdown files. Run them by hand when they apply.
+- Both workflows use the same pins of `actions/checkout` and `cachix/install-nix-action`, and the same permissions, concurrency rule, and Nix options. Change the pins of the two files together.
+
+#### The Tarball Workflow
+
+`tarball.yml` has one job on `ubuntu-24.04` with a timeout of 45 minutes. The build and the check are in one job because passing the tarball to a second job would need an upload, and nothing is uploaded: the workflow has no `actions/upload-artifact`, no release, no tag, and no cache of the tarball, and its token can only read the repository. Its steps are:
+
+1. `actions/checkout` and `cachix/install-nix-action`, pinned as in `check.yml`.
+2. `nix develop .#release -c sh tools/release.sh`: the command of [Release](#release). The runner needs the release shell and the source archives from cache.nixos.org, and the Go module proxy.
+3. The official `go1.27.3.linux-amd64.tar.gz` from https://go.dev/dl/, into `$RUNNER_TEMP`: downloaded, compared with the SHA-256 that the workflow states (`GO_SHA256`), and unpacked.
+4. A comparison of `go env GOVERSION` of that Go with that of the release shell. The step fails when they differ. This is a rule, not a courtesy: the golden snapshot that the check compares byte for byte records the Go release (`context.go_version`), and the analyzer that the tarball holds reports the release of the Go that built it.
+5. `docker run --rm` of the AlmaLinux 8 image, with the checkout mounted read-only at `/src` and the unpacked Go read-only at `/opt/go`. In the container, as root: it stops when `nix` is a command or `/nix` exists; it installs with `dnf` the packages `tar`, `gzip`, `diffutils`, `xorg-x11-server-Xvfb`, `mesa-dri-drivers`, `mesa-libGL`, `libglvnd-glx`, `libX11`, `libXrandr`, `libXinerama`, `libXcursor`, and `libXi`; and runs `PATH=/opt/go/bin:$PATH sh /src/tools/release-check.sh /src/dist/yggdra-<VERSION>-linux-x86_64.tar.gz`, with `<VERSION>` read from `VERSION` of the checkout.
+
+Each step of the container script prints a line that starts with `container:` or `release-check.sh:` and the output of `dnf` goes to a file that is shown only when it fails, so that a failed run can be read from its log. The log of a good run shows the container's glibc (2.28), `ok` for every step of [`tools/release-check.sh`](#checks-without-nix), and the renderer of Mesa (`llvmpipe`).
+
+The pins, and how to move them:
+
+- **The image.** `IMAGE` is `docker.io/library/almalinux@sha256:768bedc3...`, the digest of the index of `almalinux:8` (all architectures; Docker picks the amd64 image of it) of 2026-12-06, AlmaLinux 8.10. `nix run --inputs-from . nixpkgs#skopeo -- inspect docker://docker.io/library/almalinux:8` prints it as `Digest`, and it is the SHA-256 of the output of the same command with `--raw`. The image is pinned, so a new build of `almalinux:8` does not reach CI until someone changes the digest. The packages that `dnf` installs are not pinned: they come from the AlmaLinux 8 repositories on the day of the run (Mesa 23.1.4 with LLVM 17.0.6 and Xvfb 1.20.11 on 2026-12-06).
+- **Go.** `GO_VERSION` and `GO_SHA256` name the official release archive. https://go.dev/dl/?mode=json&include=all lists every file with its `sha256`; take the entry of `go<version>.linux-amd64.tar.gz` and check the value against the file that you download. A lock update that moves the flake's Go (`nix flake update`) changes `go env GOVERSION` of the release shell, and the comparison step then fails until the two values follow it. Change them together with the golden snapshots ([Version](#version) describes the golden update).
+
+What it covers, and what it does not:
+
+- It runs the tarball on glibc 2.28, the floor of the release, on a system that has no Nix: the libraries that `yggdra` loads at start, `version` of both programs, `scan` of `fixtures/go/calls` against `fixtures/snapshots/golden/calls.jsonl`, `open` and `view` with `--script calls` in a window, and the refusal of a newer `go` command.
+- The window is X11 through Xvfb, drawn by Mesa's software renderer (`llvmpipe`, OpenGL 4.5). Wayland and a GPU driver are not covered: the container has no Wayland libraries, and the checks of the screenshots say only that they exist and are not empty, not that they are right.
+- It runs on the x86-64 hardware of the runner, so it shows that the tarball runs there, not that it runs on an x86-64-v2 CPU that lacks AVX. [Checks of the Programs](#checks-of-the-programs) covers the floor.
+- The docker run needs Docker, which the runner has and this development machine does not. The same steps ran on this machine on 2026-12-06 in the unpacked layer of the pinned image, with `bwrap` as uid 0 of a user namespace and with `/src` and `/opt/go` mounted the same way: `dnf` installed the packages, and `tools/release-check.sh` passed. That is a rehearsal of the container script, not a run of the workflow.
 
 ## Release
 
@@ -261,6 +292,8 @@ nix develop .#release -c sh tools/release.sh   # from any directory in the repos
 This builds `dist/yggdra-<VERSION>-linux-x86_64.tar.gz` and `dist/yggdra-<VERSION>-linux-x86_64.tar.gz.sha256` from the committed tree and prints their path and checksum. `<VERSION>` is the file [VERSION](#version). `.gitignore` ignores `dist/`. Nothing is published: no tag, no GitHub Release, and no upload.
 
 It needs Nix and the network on a first run, as [Build](#build) does. The release shell comes from the Nix cache, and so do the source archives that its `YGGDRA_*` variables name: raylib, Odin (151 MiB, for its license), Go, zig, and glibc (for their license texts). The Go module proxy gives the analyzer's modules. Later runs need nothing but the store and the module cache. The release shell is the second dev shell of `flake.nix`, for `x86_64-linux` only. It holds the same Go and Odin as the default shell, and zig, `wayland-scanner`, `make`, binutils, and git. It has no package: the flake gains a shell and nothing else.
+
+[CI](#the-tarball-workflow) builds the tarball with this command for every pull request and checks it on a distribution without Nix with [tools/release-check.sh](#checks-without-nix) ([.github/workflows/tarball.yml](../.github/workflows/tarball.yml)); it uploads nothing.
 
 It stops at the first step that fails, with the log of that step. The checks of the finished programs run every rule before they fail, so that one run shows every problem. Outside the release shell it stops at once with a line naming the first missing tool or variable.
 
@@ -322,7 +355,31 @@ Each rule was shown to fail first, on programs that break it: the dev build `bin
 
 ### Checked on NixOS
 
-The tarball is built for systems that have `/lib64/ld-linux-x86-64.so.2`, and NixOS has none, so it cannot run there as it is, and the script does not run it: running it on a distribution without Nix is a separate check. On this machine the result was checked through a patched copy, which is not a check outside Nix: extract the tarball, run `patchelf --set-interpreter <glibc>/lib/ld-linux-x86-64.so.2` on the copy of `yggdra` (an explicit call of `ld.so` would make `/proc/self/exe` the loader and break the analyzer lookup), and set `LD_LIBRARY_PATH` to `/run/opengl-driver/lib` and the `lib` directories of the `.out` outputs of libglvnd, libx11, libxrandr, libxinerama, libxcursor, libxi, libxext, libxrender, libxfixes, wayland, libxkbcommon, libxcb, libxau, and libxdmcp. Then `version`, `scan` of `fixtures/go/calls` (equal to `fixtures/snapshots/golden/calls.jsonl` byte for byte), and `open` and `view` with `--script calls` ran on Wayland and on X11 and exited 0 ([Scripted Runs](#scripted-runs)).
+The tarball is built for systems that have `/lib64/ld-linux-x86-64.so.2`, and NixOS has none, so it cannot run there as it is, and the script does not run it: running it on a distribution without Nix is the separate check of [Checks Without Nix](#checks-without-nix). On this machine the result was checked through a patched copy, which is not a check outside Nix: extract the tarball, run `patchelf --set-interpreter <glibc>/lib/ld-linux-x86-64.so.2` on the copy of `yggdra` (an explicit call of `ld.so` would make `/proc/self/exe` the loader and break the analyzer lookup), and set `LD_LIBRARY_PATH` to `/run/opengl-driver/lib` and the `lib` directories of the `.out` outputs of libglvnd, libx11, libxrandr, libxinerama, libxcursor, libxi, libxext, libxrender, libxfixes, wayland, libxkbcommon, libxcb, libxau, and libxdmcp. Then `version`, `scan` of `fixtures/go/calls` (equal to `fixtures/snapshots/golden/calls.jsonl` byte for byte), and `open` and `view` with `--script calls` ran on Wayland and on X11 and exited 0 ([Scripted Runs](#scripted-runs)).
+
+### Checks Without Nix
+
+```bash
+sh tools/release-check.sh dist/yggdra-<VERSION>-linux-x86_64.tar.gz   # on a glibc system that has the tools below
+```
+
+[tools/release-check.sh](../tools/release-check.sh) is a POSIX `sh` script that checks a tarball on the system that runs it. [CI](#the-tarball-workflow) runs it in an AlmaLinux 8 container. It needs no Nix, no git, and no network. It finds the repository from its own path (the fixtures and `VERSION` come from there), writes only a temporary directory that it removes, and does not refuse to run where Nix exists, so it can be run on any glibc system. It runs the programs of the tarball, so run it only on one that you built.
+
+It needs `tar`, `gzip`, `cmp`, `ldd`, `timeout`, `Xvfb`, and a `go` command on `PATH` of the same release as the flake's Go (the golden snapshot records it), and, for the windows, Mesa's OpenGL and the X11 libraries of [Libraries](#libraries). It keeps going after a failed step and exits 1 when any failed. For each step it prints `release-check.sh: == <step>`, then `ok` or `FAILED` with the time, as [`tools/check.sh`](#full-check) does, and the last line is `release-check.sh: all checks passed` or `release-check.sh: failed:` with the names. The steps:
+
+1. `tools`: the programs that the script needs exist.
+2. `unpack`: the tarball holds one directory, `yggdra-<VERSION>-linux-x86_64`, with `yggdra` and `go-analyzer` (executable), `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `licenses/`.
+3. `libraries`: it prints the system's glibc, and `ldd` of `yggdra` finds no `not found`.
+4. `yggdra-version`: `yggdra version` prints exactly `yggdra <VERSION>`.
+5. `go-analyzer-version`: `go-analyzer -version` prints `go-analyzer <VERSION> (built with <go>)`, where `<go>` is the first field of `go env GOVERSION` of the system.
+6. `scan`: `yggdra scan fixtures/go/calls --output <tmp>/calls.jsonl -- -goos linux -goarch amd64` exits 0 and writes the bytes of `fixtures/snapshots/golden/calls.jsonl`.
+7. `xvfb`: it starts `Xvfb :99 -screen 0 1280x800x24 -nolisten tcp`, waits at most 10 seconds for `/tmp/.X11-unix/X99`, and stops the server on every way out. It fails when that socket exists already.
+8. `open` and `view`: `timeout 180 yggdra open fixtures/go/calls --script calls --out-dir <tmp>/open -- -goos linux -goarch amd64` and `timeout 180 yggdra view <tmp>/calls.jsonl --script calls --out-dir <tmp>/view`, each with both streams in one log and with the environment `DISPLAY=:99`, `XDG_SESSION_TYPE=x11`, and no `WAYLAND_DISPLAY`, so that a Wayland desktop cannot take the run. Each must exit 0, name `GLFW - X11` in the log, have a `yggdra: frames=` line in the log (raylib's own `INFO: Window closed successfully` can come after it in a log of both streams, [Scripted Runs](#scripted-runs)), and write at least one screenshot `70` to `79` of the script, none of them empty (ten when the script runs through).
+9. `newer-go`: a fake `go` first on `PATH` that reports `go1.99.0` makes `yggdra scan` exit 1 with `go1.99.0` in its output and write no file.
+
+After the steps it prints the `WARNING` and `ERROR` lines and the GL vendor, renderer, and version lines of the two windowed logs, for the record. It does not judge them: on 2026-12-06 the renderer was `llvmpipe (LLVM 17.0.6, 256 bits)` with `4.5 (Core Profile) Mesa 23.1.4`, and there was no `WARNING` or `ERROR` line.
+
+The script was shown to fail first on a tarball whose `yggdra` is a script that prints `yggdra 9.9.9`: the step `yggdra-version` failed, with the printed and the expected text, and so did the steps that need a real `yggdra` (`libraries`, `scan`, `newer-go`). The machine that ran it had no `Xvfb`, so `tools`, `xvfb`, `open`, and `view` failed too, each naming what was missing.
 
 ### Evidence of 2026-12-06
 
