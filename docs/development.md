@@ -17,13 +17,14 @@ The shell provides Go, gopls, Odin, ols, odinfmt, and raylib. It sets `GOTOOLCHA
 | Tool | Pinned by |
 | --- | --- |
 | Go | Minor version in `flake.nix` (`go_1_27`); patch version through `flake.lock` |
+| The older Go that the analyzer's tests also run the analyzer with (`YGGDRA_OLDER_GO`, [Go Analyzer](#go-analyzer)) | Minor version in `flake.nix` (`go_1_26`); patch version through `flake.lock` (1.26.11 on 2026-12-06) |
 | Odin, ols, odinfmt, raylib, gopls | The nixpkgs revision in `flake.lock` |
 | zig, which compiles and links the release tarball ([Release](#release)) | The nixpkgs revision in `flake.lock` (0.17.1 on 2026-12-06) |
 | The official Go of the container in which [CI](#the-tarball-workflow) checks the release tarball | `GO_VERSION` and `GO_SHA256` in `.github/workflows/tarball.yml`, outside `flake.lock`; it must equal the flake's Go, and the workflow fails when it does not |
 | The AlmaLinux 8 image of that container | `IMAGE` in `.github/workflows/tarball.yml`, a digest, outside `flake.lock`; the packages that `dnf` installs in it are not pinned |
 | The raylib source that the release shell builds, `pkgs.raylib.src` (6.2, with its bundled GLFW 3.5.1), and the Odin, Go, zig, and glibc source archives that it takes license texts from | The nixpkgs revision in `flake.lock` |
 
-`nix flake update` moves nixpkgs, and with it every tool except the Go minor version.
+`nix flake update` moves nixpkgs, and with it every tool except the minor versions of the two Go releases.
 
 - Odin releases may break source compatibility. Treat a lock update that changes Odin's version as a code change: read the release notes and rebuild everything.
 - `vendor:raylib` binds one raylib version, and linking a different one breaks the ABI without any error. The `raylib-binding` check in `nix flake check` fails when nixpkgs' raylib differs from the binding.
@@ -58,6 +59,7 @@ go test -run TestGolden -update .  # rewrites the golden snapshots
 
 - `go test` builds no analyzer binary. The tests run the real `go` command on the fixture modules and on temporary modules, and they need no network and nothing outside the dev shell and the repository. The golden tests fix `-goos` and `-goarch`, so they pass on any host.
 - `TestStandardLibrary` analyzes the whole standard library, `$(go env GOROOT)/src`, in the test process. It takes about 3 s and 800 MiB of memory, with an empty build cache too, and it is the heaviest test of the module ([go-analyzer.md](go-analyzer.md#tests)).
+- The dev shell sets `YGGDRA_OLDER_GO` to the `go` command of Go 1.26, which is not on `PATH`. The tests whose names start with `TestOlderGoRelease` run the analyzer with it: the golden cases on a copy of the fixtures lowered to Go 1.26, the standard library of Go 1.26, and the rules of `./...` ([go-analyzer.md](go-analyzer.md#tests)). They add about 3 s, and they are skipped without the variable. When the pinned Go moves to a new minor release, move this one too, to the release before it.
 - The test cache does not see `fixtures/`, which lies outside the analyzer's module. After changing anything there, run `go test -count=1 ./...`.
 - Golden snapshots are never edited by hand, and each change made by `-update` is reviewed against [go-analyzer.md](go-analyzer.md#tests). Every golden snapshot records the full version of the `go` command as `go_version`, so a change of the pinned Go version (see Tool Versions) changes all of them. Regenerate them in the same change.
 - The analyzer's own dependencies, `golang.org/x/mod` and `golang.org/x/tools`, resolve from the module cache. The first build or test on a machine that lacks them fetches them from the module proxy, and nothing else in these commands uses the network. `go mod tidy -diff` checks `go.mod` and `go.sum`. Tidy also loads the tests of dependencies, so `go.sum` lists `github.com/google/go-cmp`, which only the tests of `golang.org/x/tools` import. With `GOPROXY=off`, the check works only when the module cache holds that module.
@@ -236,7 +238,7 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 - Three problems that the commands above only print fail the check: a file that `gofmt -l` lists, a file that the format loop lists, and a leak or a bad free in an Odin test. The script passes `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` to every `odin test`. It also passes `-out:` with a temporary directory, so a failed test run leaves no executable in the tree.
 - `test-list` fails when a directory under `core/` or `tools/` holds a `_test.odin` file and is not in the script's list of packages, because the tests of such a package would never run. A package that gets tests is added to the script and to [Test](#test) in the same change.
 - It keeps going after a failure. For each step it prints `check.sh: == <step>`, then `check.sh: ok <step> (<n>s)` or `check.sh: FAILED <step> (<n>s)`. The last line is `check.sh: all checks passed`, or `check.sh: failed:` followed by every failed step. A step that needs a failed one fails too, like the tests after a failed build.
-- Outside the dev shell it stops before the first step with `check.sh: <tool> not found; run this inside the dev shell: nix develop -c sh tools/check.sh`, naming the first of `go`, `gofmt`, `odin`, `odinfmt`, and `g++` that is missing.
+- Outside the dev shell it stops before the first step with `check.sh: <tool> not found; run this inside the dev shell: nix develop -c sh tools/check.sh`, naming the first of `go`, `gofmt`, `odin`, `odinfmt`, and `g++` that is missing, or with `check.sh: YGGDRA_OLDER_GO is not set; ...` when the [older Go](#go-analyzer) is missing, because without it the tests of the analyzer with that release would pass by being skipped. Its first line names the versions of Go, Odin, and the older Go.
 - It writes what Build writes (`bin/go-analyzer`, `bin/yggdra`, and the Dear ImGui library, which `.gitignore` ignores) and everything else to a temporary directory that it removes. It needs no git, so it runs in a copy made by `git archive` too.
 - It uses the network only as [Go Analyzer](#go-analyzer) says: the module proxy, for the analyzer's dependencies and for `go-cmp`, which `go mod tidy -diff` needs.
 - It takes about a minute when the dev shell is already in the Nix store, and the Dear ImGui build is about half of that.

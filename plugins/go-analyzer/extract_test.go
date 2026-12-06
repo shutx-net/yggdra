@@ -1540,9 +1540,20 @@ func TestReadIgnore(t *testing.T) {
 // module has no directory that cannot be read, so the go command's walk covers
 // every directory that it enters.
 func TestWalkAgreesWithGoList(t *testing.T) {
-	goPath, _, env := realGoEnv(t, "linux", "amd64")
-	root := newModule(t, ignoreGoMod)
-	writeFile(t, filepath.Join(root, "nested", "go.mod"), "module example.com/nested\n\ngo 1.27.0\n")
+	checkWalkAgreesWithGoList(t, ignoreGoMod, nestedGoMod)
+}
+
+// nestedGoMod is the go.mod of the module that TestWalkAgreesWithGoList nests
+// in its own.
+const nestedGoMod = "module example.com/nested\n\ngo 1.27.0\n"
+
+// checkWalkAgreesWithGoList is TestWalkAgreesWithGoList with the go command on
+// PATH and the two go.mod files given.
+func checkWalkAgreesWithGoList(t *testing.T, gomod, nested string) {
+	t.Helper()
+	root := newModule(t, gomod)
+	goPath, env := realGoEnvIn(t, root, "linux", "amd64")
+	writeFile(t, filepath.Join(root, "nested", "go.mod"), nested)
 	dirs := []string{
 		".", "sub", "Cap", "my-dir.v2", "x/ignored", "x/anyignx", "y/ign",
 		// Left out by their names, with everything below them.
