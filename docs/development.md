@@ -275,6 +275,21 @@ sh tools/guide-check.sh <guide directory>  # a copy of it, with this repository'
   - 8: every file of `images/` is a `.png` that some page references. A missing image is rule 7a.
 - The repository root, which the links into the repository are checked against, is the one of the script, so a copy of the guide can be checked, and broken on purpose, without touching the repository. It does not check a spelling, an external URL, or that the Japanese says what the English says: read the two pages side by side.
 
+### Publishing the Guide
+
+The guide is published at https://shutx-net.github.io/yggdra/, with the English pages at `/yggdra/en/` and the Japanese ones at `/yggdra/ja/`, by [The Pages Workflow](#the-pages-workflow). Pages is enabled with the source `GitHub Actions`: the project owner ran the first command below on 2026-12-07, which returned the `html_url` above and `build_type` `workflow`. The commands are those of a repository that needs the setting again:
+
+```bash
+gh api -X POST repos/shutx-net/yggdra/pages -f build_type=workflow   # creates the site
+gh api -X PUT repos/shutx-net/yggdra/pages -f build_type=workflow    # when a site exists
+gh workflow run pages.yml --ref main                                 # the first deployment, or a new one
+gh api repos/shutx-net/yggdra/pages                                  # checks it
+```
+
+- The first push to `main` that contains `pages.yml` deploys at once. Without the setting, the deploy job fails, and `gh workflow run pages.yml --ref main` deploys after it is made. When the `github-pages` environment refuses the deployment, allow `main` in the environment's settings.
+- The guide cannot be built locally without tools that this repository does not add (Ruby and the `github-pages` gems), so the `pages` run of a pull request is the build check. Its artifact can be downloaded with `gh run download <run id> -n github-pages` and unpacked with `tar -xf artifact.tar` to read the HTML.
+- The Primer layout sets `<html lang="en-US">` on every page, the Japanese ones too, because it reads only the site's `lang`. Fixing it needs a custom layout, which is left out.
+
 ### Images
 
 ```bash
@@ -307,7 +322,7 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 
 ### CI
 
-Two workflows run on GitHub Actions for every pull request and every push to `main`. [.github/workflows/check.yml](../.github/workflows/check.yml) (`check`) runs the full check and then the flake checks. [.github/workflows/tarball.yml](../.github/workflows/tarball.yml) (`tarball`) builds the release tarball and checks it on a distribution without Nix ([The Tarball Workflow](#the-tarball-workflow)). They are the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
+Three workflows run on GitHub Actions. [.github/workflows/check.yml](../.github/workflows/check.yml) (`check`) runs the full check and then the flake checks. [.github/workflows/tarball.yml](../.github/workflows/tarball.yml) (`tarball`) builds the release tarball and checks it on a distribution without Nix ([The Tarball Workflow](#the-tarball-workflow)). These two run for every pull request and every push to `main`. [.github/workflows/pages.yml](../.github/workflows/pages.yml) (`pages`) builds the user guide for a pull request or a push that changes it, and deploys it from `main` ([The Pages Workflow](#the-pages-workflow)). They are the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
 
 #### The Check Workflow
 
@@ -321,7 +336,7 @@ On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-ac
 - `cachix/install-nix-action` installs the Nix version that it pins (2.36.0 for v32.1.0), which can differ from the Nix of a local machine.
 - The second step builds the Nix package and runs its checks (`raylib-binding` and `package`, [Nix Package](#nix-package)) from the runner's empty store, so a stale `vendorHash` fails there. It builds the package from source (Dear ImGui and the analyzer; Odin, Go, and raylib come from cache.nixos.org), within the job's 30-minute timeout, which is unchanged. The step has not run on a runner yet, so its time is not known; the first pull request that carries it shows it. It does not check `nix fmt`.
 - Apart from the flake checks, `check.yml` runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either, apart from the release build and the check of the tarball, which `tarball.yml` runs. No workflow runs `nix fmt` or any check of a Markdown file other than the user guide, which the `guide-check` step of the full check covers. Run them by hand when they apply.
-- Both workflows use the same pins of `actions/checkout` and `cachix/install-nix-action`, and the same permissions, concurrency rule, and Nix options. Change the pins of the two files together.
+- All three workflows use the same pin of `actions/checkout`; `check.yml` and `tarball.yml` also use the same pin of `cachix/install-nix-action`, and the same permissions, concurrency rule, and Nix options. Change the shared pins of the files together.
 
 #### The Tarball Workflow
 
@@ -346,6 +361,17 @@ What it covers, and what it does not:
 - The window is X11 through Xvfb, drawn by Mesa's software renderer (`llvmpipe`, OpenGL 4.5). Wayland and a GPU driver are not covered: the container has no Wayland libraries, and the checks of the screenshots say only that they exist and are not empty, not that they are right.
 - It runs on the x86-64 hardware of the runner, so it shows that the tarball runs there, not that it runs on an x86-64-v2 CPU that lacks AVX. [Checks of the Programs](#checks-of-the-programs) covers the floor.
 - The docker run needs Docker, which the runner has and this development machine does not. The same steps ran on this machine on 2026-12-06 in the unpacked layer of the pinned image, with `bwrap` as uid 0 of a user namespace and with `/src` and `/opt/go` mounted the same way: `dnf` installed the packages, and `tools/release-check.sh` passed. That is a rehearsal of the container script, not a run of the workflow.
+
+#### The Pages Workflow
+
+`pages.yml` builds the user guide ([User Guide](#user-guide)) as a site and deploys it. It runs for a `pull_request` and for a `push` to `main` only when the change touches `docs/guide/**`, `tools/guide-check.sh`, or the workflow itself (the `paths` filter), and for a `workflow_dispatch`. Its token can only read the repository, and the checkout keeps no credentials.
+
+- The `build` job (`ubuntu-24.04`, 10 minutes) runs `sh tools/guide-check.sh` with the runner's dash and mawk, builds `docs/guide` with `actions/jekyll-build-pages`, which runs GitHub's Pages Jekyll in a Docker container, and uploads the result with `actions/upload-pages-artifact` on every run, with a retention of 1 day. On a pull request the artifact lets the rendered site be read before the merge; nothing is deployed.
+- The `deploy` job needs `build` and runs only for a push to `main` or a manual run on `main` (`github.event_name != 'pull_request' && github.ref == 'refs/heads/main'`). It is the only job with `pages: write` and `id-token: write`, and it deploys to the `github-pages` environment with `actions/deploy-pages`. A pull request, a fork's too, can never deploy.
+- There is no `actions/configure-pages`: it fails while Pages is not enabled, and the site gets its address from `url` and `baseurl` in `docs/guide/_config.yml`, which also keep the stylesheet links right in a pull-request build.
+- The concurrency group is the workflow and the pull request number, or the ref, and only a pull request's run is cancelled by a newer one, so a deployment on `main` is never cancelled halfway.
+- The pins are as in [the check workflow](#the-check-workflow): `actions/checkout` (v7.0.1, the pin of the other two workflows), `actions/jekyll-build-pages` (v1.0.13), `actions/upload-pages-artifact` (v5.0.0), and `actions/deploy-pages` (v5.0.1). The Docker image of `jekyll-build-pages` is named by its tag in the action (`ghcr.io/actions/jekyll-build-pages:v1.0.13`), not by a digest.
+- Unlike the other two workflows, this one needs a repository setting: Pages with the source `GitHub Actions` ([Publishing the Guide](#publishing-the-guide)). The workflow has not run on a runner yet, so its time is not known.
 
 ## Release
 

@@ -94,8 +94,11 @@ yggdra version
 
 In the window, drag with the left button to pan in 2D and to orbit in 3D, with the right button to pan, and use the wheel to zoom. Click selects a box, double-click expands or collapses it, and F2 switches between 2D and 3D. [docs/core.md](docs/core.md#input) has the controls and the panels.
 
+The user guide covers the commands, the window, the panels, and common tasks: [English](https://shutx-net.github.io/yggdra/en/) and [日本語](https://shutx-net.github.io/yggdra/ja/), with its source in [docs/guide](docs/guide/index.md).
+
 ## Documents
 
+- User guide: [English](https://shutx-net.github.io/yggdra/en/) and [日本語](https://shutx-net.github.io/yggdra/ja/), for the commands, the viewer window, the panels, and common tasks.
 - [docs/core.md](docs/core.md): the command line, the viewer, and its input.
 - [docs/contract.md](docs/contract.md): the snapshot format that the analyzer writes and the viewer reads.
 - [docs/go-analyzer.md](docs/go-analyzer.md): what the Go analyzer loads and records.
