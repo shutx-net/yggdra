@@ -6,6 +6,8 @@
 #
 # It needs a Go of the same release as the flake's (the golden snapshot records it), Xvfb with Mesa's
 # software OpenGL, and the X11 libraries that the README names. It needs no Nix, no git, and no network.
+# One of its steps installs the tarball with install.sh of the repository, into a prefix of its own, and
+# uninstalls it again.
 # It runs the programs of the tarball, so run it only on a tarball that you built. It finds the repository
 # from its own path and reads VERSION. Its own files are in a temporary directory that it removes on every
 # way out. Xvfb makes /tmp/.X99-lock and /tmp/.X11-unix/X99, which it removes when it stops cleanly, and
@@ -73,7 +75,7 @@ step() {
 # Name what is missing, instead of failing every step with "command not found".
 tools() {
 	missing=
-	for tool in tar gzip go Xvfb timeout cmp ldd sed grep mktemp sleep kill find sort cat wc tr date basename dirname chmod; do
+	for tool in tar gzip go Xvfb timeout cmp ldd sed grep mktemp sleep kill find sort cat wc tr date basename dirname chmod sha256sum readlink; do
 		command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 	done
 	if [ -n "$missing" ]; then
@@ -157,6 +159,41 @@ yggdra_version() {
 		say "expected 'yggdra $version'"
 		return 1
 	fi
+}
+
+# install.sh of the repository installs the real tarball (with the .sha256 beside it, as dist/ and a
+# download have it) into a prefix of this script, and removes it again.
+install_check() {
+	need_dir || return 1
+	prefix=$tmp/prefix
+	if ! sh "$root/install.sh" --file "$tarball" --prefix "$prefix" >"$tmp/install.log" 2>&1; then
+		sed 's/^/  /' "$tmp/install.log"
+		say "install.sh --file exited with a failure"
+		return 1
+	fi
+	sed 's/^/  /' "$tmp/install.log"
+	problems=0
+	got=$("$prefix/bin/yggdra" version 2>&1)
+	say "installed yggdra version: $got"
+	if [ "$got" != "yggdra $version" ]; then
+		say "expected 'yggdra $version' from $prefix/bin/yggdra"
+		problems=1
+	fi
+	if [ ! -x "$prefix/lib/yggdra/yggdra-$version-linux-x86_64/go-analyzer" ]; then
+		say "$prefix/lib/yggdra/yggdra-$version-linux-x86_64/go-analyzer is missing or not executable"
+		problems=1
+	fi
+	if ! sh "$root/install.sh" --uninstall --prefix "$prefix" >"$tmp/uninstall.log" 2>&1; then
+		sed 's/^/  /' "$tmp/uninstall.log"
+		say "install.sh --uninstall exited with a failure"
+		return 1
+	fi
+	sed 's/^/  /' "$tmp/uninstall.log"
+	if [ -e "$prefix/bin/yggdra" ] || [ -L "$prefix/bin/yggdra" ] || [ -e "$prefix/lib/yggdra" ]; then
+		say "install.sh --uninstall left $prefix/bin/yggdra or $prefix/lib/yggdra"
+		problems=1
+	fi
+	[ "$problems" -eq 0 ] || return 1
 }
 
 # The analyzer reports the Go release that built it, which must be that of the Go on this system: the
@@ -334,6 +371,7 @@ step tools tools
 step unpack unpack
 step libraries libraries
 step yggdra-version yggdra_version
+step install install_check
 step go-analyzer-version analyzer_version
 step scan scan
 step xvfb xvfb

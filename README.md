@@ -17,13 +17,35 @@ The release is 0.x. While the data contract is at `schema_version` 0, a release 
 
 ## Install
 
+The install script downloads a release, checks its SHA-256, and installs it for the current user. It needs `curl` (only to download), `tar`, `gzip`, `sha256sum`, `mktemp`, and `readlink`, and no root. Pipe it from the `main` branch into `sh`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shutx-net/yggdra/main/install.sh | sh                          # the latest release
+curl -fsSL https://raw.githubusercontent.com/shutx-net/yggdra/main/install.sh | sh -s -- --version 0.1.0   # flags go after `sh -s --`
+```
+
+Or download it, read it, and run it:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/shutx-net/yggdra/main/install.sh
+sh install.sh                    # the latest release
+sh install.sh --version 0.1.0    # a given release
+sh install.sh --prefix ~/opt/yggdra
+sh install.sh --file yggdra-<version>-linux-x86_64.tar.gz   # a tarball that you have, with the .sha256 file beside it; no download
+sh install.sh --uninstall
+```
+
+It unpacks the release into `~/.local/lib/yggdra/yggdra-<version>-linux-x86_64`, links `~/.local/bin/yggdra` to it, checks that `yggdra version` runs, and keeps one version. `--prefix` replaces `~/.local`, and `--uninstall` takes the same `--prefix`. When `~/.local/bin` is not in `PATH`, it prints a line that says to add it. The details are in [docs/development.md](docs/development.md#the-install-script).
+
+Without the script:
+
 1. Download `yggdra-<version>-linux-x86_64.tar.gz` and `yggdra-<version>-linux-x86_64.tar.gz.sha256` of a release from [GitHub Releases](https://github.com/shutx-net/yggdra/releases) into one directory, and check the tarball there with `sha256sum -c yggdra-<version>-linux-x86_64.tar.gz.sha256`.
 2. Unpack the tarball anywhere: `tar xzf yggdra-<version>-linux-x86_64.tar.gz`.
 3. Keep `yggdra` and `go-analyzer` in the same directory. `yggdra` finds the analyzer next to its own file, and never searches `PATH`.
 4. Optionally link `yggdra` into a directory on `PATH`, for example `ln -s "$PWD/yggdra-<version>-linux-x86_64/yggdra" ~/.local/bin/yggdra`. The analyzer is looked for next to the real file, so a symbolic link works.
 5. Check it with `yggdra version`, which prints `yggdra <version>`.
 
-To uninstall, remove the directory and the link.
+To uninstall, run `sh install.sh --uninstall` (with the same `--prefix`), or, after the steps above, remove the directory and the link.
 
 The tarball holds `yggdra`, `go-analyzer`, this README, `LICENSE` (MIT), `THIRD-PARTY-NOTICES.md`, and the license texts in `licenses/`.
 
