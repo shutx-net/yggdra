@@ -52,9 +52,14 @@ Reason: `system:c++` asks the linker for libc++, which is neither in the dev she
 
 The library and the bindings must come from the same Dear ImGui version with the same defines, or struct layouts drift silently. `yggdra` and the spike call `imgui.CHECKVERSION()` at start, which stops the program when they differ.
 
+## The Release
+
+The release tarball ([development.md](../docs/development.md#release)) builds this code again: `tools/release.sh` unpacks `git archive HEAD` and runs `build-imgui.sh` there with `zig c++` as the compiler, so that the library needs only glibc 2.28. The library of the dev build is not touched, and no C++ runtime is linked: the archive needs nothing from libstdc++ but `__cxa_atexit`, which glibc provides. The tarball carries the licenses of the code in this directory (`licenses/dear-imgui.txt`, `dear-imgui-stb.txt`, and `odin-imgui.txt`) with its other notices in `THIRD-PARTY-NOTICES.md`. `tools/release.sh` fails when this README no longer names the two commits above, as a reminder to read the new license files and update the notices.
+
 ## Updating
 
 1. Download the new archives of both projects, check that the commit of `odin-imgui` generates its bindings for the Dear ImGui version that you take, and record their SHA-256 sums here.
 2. Copy the same files into the same places, byte for byte, and apply the local change above again.
 3. Run `sh third_party/build-imgui.sh`, build `yggdra`, and run its `panel` script on Wayland and on X11: `timeout 180 bin/yggdra view fixtures/snapshots/golden/basic.jsonl --script panel --out-dir <dir>`, and the same with `env XDG_SESSION_TYPE=x11` in front ([development.md](../docs/development.md#core-and-viewer)).
 4. Record any further change to a vendored file in this document, with its reason.
+5. Read the new license files, and change the notices in `tools/release.sh` if they say something else ([development.md](../docs/development.md#release)).

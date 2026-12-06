@@ -39,6 +39,7 @@ SCRIPT_NAMES :: [?]string{"smoke", "pick", "panel", "tour", "calls", "bench"}
 Command :: enum {
 	None, // nothing was asked for: a usage error
 	Help,
+	Version,
 	View,
 	Open,
 	Scan,
@@ -130,6 +131,8 @@ parse_args :: proc(
 	switch own[0] {
 	case "help", "-h", "--help", "-help":
 		return .Help, {}, nil
+	case "version", "--version", "-version":
+		return .Version, {}, nil
 	case "view":
 		which = .View
 	case "open":
@@ -531,6 +534,7 @@ commands:
   yggdra open <dir>                  Analyze a directory and show its package import graph.
   yggdra scan <dir> --output <file>  Analyze a directory and save the snapshot. Opens no window.
   yggdra view <file>                 Show the package import graph of a saved snapshot, in 2d and in 3d.
+  yggdra version                     Print the version.
   yggdra help                        Print this text.
 
 open and scan run an analyzer: the one given with --analyzer, or else go-analyzer, which must lie

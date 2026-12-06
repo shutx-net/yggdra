@@ -31,6 +31,49 @@
 
           env.GOTOOLCHAIN = "local";
         };
+
+        # Builds the release tarball with tools/release.sh (docs/development.md#release). It is a shell, not a
+        # package. zig is the C and C++ compiler and linker, so that the program needs only glibc 2.28, and the
+        # shell has no C compiler of its own. A null name leaves the attribute out, so it exists on x86_64-linux only.
+        ${if pkgs.stdenv.hostPlatform.system == "x86_64-linux" then "release" else null} =
+          pkgs.mkShellNoCC
+            {
+              packages = [
+                pkgs.go_1_27
+                pkgs.odin
+                pkgs.zig
+                pkgs.wayland-scanner
+                pkgs.gnumake
+                # readelf, nm, and objdump.
+                pkgs.binutils
+                pkgs.git
+              ];
+
+              env = {
+                GOTOOLCHAIN = "local";
+                # The pinned sources: the raylib that the default shell links, built again here, and the source
+                # archives of Odin, Go, zig, and glibc, which hold the license texts of what the tarball carries.
+                YGGDRA_RAYLIB_SRC = "${pkgs.raylib.src}";
+                YGGDRA_ODIN_SRC = "${pkgs.odin.src}";
+                YGGDRA_GO_SRC = "${pkgs.go_1_27.src}";
+                YGGDRA_ZIG_SRC = "${pkgs.zig.src}";
+                YGGDRA_GLIBC_SRC = "${pkgs.glibc.src}";
+                # The headers of the X11 and Wayland libraries that raylib's bundled GLFW includes.
+                YGGDRA_RELEASE_INCLUDE = lib.makeSearchPathOutput "dev" "include" [
+                  pkgs.libx11
+                  pkgs.libxrandr
+                  pkgs.libxinerama
+                  pkgs.libxcursor
+                  pkgs.libxi
+                  pkgs.libxext
+                  pkgs.libxrender
+                  pkgs.libxfixes
+                  pkgs.xorgproto
+                  pkgs.wayland
+                  pkgs.libxkbcommon
+                ];
+              };
+            };
       });
 
       checks = forAllSystems (pkgs: {

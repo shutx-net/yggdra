@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,6 +130,73 @@ func isolatedInfo(ctx context.Context, goPath, root string, env []string) (goroo
 		return "", "", errors.New("go env reported no GOROOT or GOVERSION")
 	}
 	return goroot, goVersion, nil
+}
+
+// newerReleaseError says that the go command is of a newer Go language version
+// than the Go that built the analyzer.
+type newerReleaseError struct{ goVersion, builtWith string }
+
+func (e *newerReleaseError) Error() string {
+	return fmt.Sprintf("the go command reports %s, a newer Go release than %s, which built the analyzer; "+
+		"the analyzer's type checker may not read code written for that release; "+
+		"put a go command of Go %s or older first on PATH",
+		e.goVersion, e.builtWith, strings.TrimPrefix(version.Lang(firstField(e.builtWith)), "go"))
+}
+
+// unknownReleaseError says that the GOVERSION of the go command does not start
+// with a Go version, as the version of a development build does not.
+type unknownReleaseError struct{ goVersion string }
+
+func (e *unknownReleaseError) Error() string {
+	return fmt.Sprintf("cannot tell the Go release of the go command from its version %q", e.goVersion)
+}
+
+// firstField returns the first space-separated field of s. GOVERSION and
+// runtime.Version() can carry more after the version: an experiment as in
+// "go1.27.3 X:nodwarf5", or the commit and date of a development build.
+func firstField(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+// checkGoRelease refuses a go command of a newer Go language version than the
+// Go that built the analyzer (builtWith is its runtime.Version()). Only the
+// language version counts (go1.27 for go1.27.3 and go1.27rc1), never the patch
+// level.
+//
+// The analyzer type-checks every package from source with the go/types of the
+// Go that built it, while the standard library comes from the GOROOT of the
+// user's go command. go/packages gives the type checker the Go version of the
+// module, so a module whose go.mod names the newer release gets "package
+// requires newer Go version" from go/types for each of its packages. The
+// standard library packages carry no module and get no version, so a language
+// feature of the newer release that they use is unknown to the older checker
+// and becomes errors in them and in what depends on them. A file with a newer
+// //go:build go1.N line fails the same way. The analysis would then report
+// errors about the tool, not about the user's code, so the analyzer refuses
+// instead of guessing which run is affected. The cost: a user of a newer Go
+// release needs a go command of the analyzer's release or older first on PATH,
+// or an analyzer built with the newer Go.
+//
+// A builtWith that is not a Go version (a development build of the analyzer)
+// has nothing to compare with, so nothing is checked. A goVersion that is not
+// one has no release to compare, which is an error.
+func checkGoRelease(goVersion, builtWith string) error {
+	built := firstField(builtWith)
+	if !version.IsValid(built) {
+		return nil
+	}
+	have := firstField(goVersion)
+	if !version.IsValid(have) {
+		return &unknownReleaseError{goVersion: goVersion}
+	}
+	if version.Compare(version.Lang(have), version.Lang(built)) > 0 {
+		return &newerReleaseError{goVersion: goVersion, builtWith: builtWith}
+	}
+	return nil
 }
 
 // platformError says that the go command does not support the GOOS/GOARCH

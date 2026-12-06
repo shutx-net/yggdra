@@ -8,6 +8,7 @@ Any change to this document changes the analyzer, its fixtures, and its tests in
 
 ```text
 <analyzer> [flags] <dir>
+<analyzer> -version
 ```
 
 | Flag | Meaning | Default |
@@ -15,10 +16,12 @@ Any change to this document changes the analyzer, its fixtures, and its tests in
 | `-goos <os>` | Target operating system | The host's |
 | `-goarch <arch>` | Target architecture | The host's |
 | `-tags <list>` | Extra build tags, separated by commas | None |
+| `-version` | Print `go-analyzer <version> (built with <go version>)` and a line feed on stdout, and exit 0. The version is the release's ([Root and Context](#root-and-context)), and the Go version is the one that built the analyzer, for example `go-analyzer 0.1.0 (built with go1.27.3)` | Off |
 
 - One run analyzes one module under one build configuration. The header records the configuration ([Root and Context](#root-and-context)).
 - v0 has no flag that allows downloads or cgo.
 - `<dir>` is resolved through symbolic links before the module is looked for, so the root and every position that the `go` command reports use the same real path.
+- `-version` takes no other flag and no `<dir>`: it analyzes nothing, and runs no `go` command. With any other flag or an argument it is an invalid argument.
 - Each element of the `-tags` list is non-empty and consists of letters, digits, `_`, and `.`. `-goos` and `-goarch` take lowercase letters and digits. A pair of `-goos` and `-goarch` that the `go` command does not support, such as `windows` and `riscv64`, is an invalid argument.
 
 ### Exit Status
@@ -26,6 +29,7 @@ Any change to this document changes the analyzer, its fixtures, and its tests in
 The contract says when an analyzer may fail ([contract.md](contract.md#process)). The Go analyzer exits with status `2` when the arguments are invalid:
 
 - the flags cannot be parsed, `-h` is given, or the number of arguments other than flags is not one;
+- `-version` is given together with another flag or with an argument (`-version` alone exits with status `0`);
 - `<dir>` does not exist or is not a directory;
 - a `-tags`, `-goos`, or `-goarch` value breaks the rules above, or the `go` command does not support the pair of `-goos` and `-goarch`.
 
@@ -34,6 +38,7 @@ It exits with status `1` when:
 - no `go.mod` is found in `<dir>` or above it, or the `go.mod` cannot be parsed, so the module path is unknown;
 - the module path is not a valid import path, such as an absolute path. The `go` command rejects it too, and the header must not carry it;
 - no `go` command is on `PATH`, or it cannot be started, or one of the `go` commands that run before loading ([The `go` Command](#the-go-command)) fails, other than by rejecting the platform;
+- the `go` command is of a newer Go release than the Go that built the analyzer, or its `GOVERSION` names no release ([The Go Release](#the-go-release));
 - an internal error occurs, or writing the stream fails;
 - it receives SIGINT or SIGTERM ([contract.md](contract.md#process)). It cancels every `go` command that it started: `go/packages` interrupts `go list` and kills it if it is still running 5 seconds later, and the short `go env` and `go list` commands of [The `go` Command](#the-go-command) are killed. It writes nothing to stdout, and the one line on stderr is `go-analyzer: interrupted`. It exits once loading has returned, because parsing and type-checking start no `go` command and are not interrupted; a graph that came out complete is discarded all the same.
 
@@ -68,6 +73,27 @@ The analyzer uses the first `go` command on `PATH`. It does not pass its own env
 - `-buildvcs=false` keeps the `go` command from running version control tools inside the analyzed repository. It runs `git status` there when it lists packages with export data, which the analyzer never requests ([Loading](#loading)).
 - This behavior was checked in November 2026 with Go 1.27.3. The driver lookup was read in the source of `golang.org/x/tools` v0.52.0.
 
+### The Go Release
+
+The analyzer type-checks every package from source with the `go/types` of the Go that built it. The standard library comes from the `GOROOT` of the user's `go` command. When that command is of a newer Go release than the one that built the analyzer, the two can disagree, so the analyzer refuses to run. It compares the Go language versions (`go/version.Lang`, so `go1.27.3` and `go1.27rc1` are both `go1.27`), never the patch levels. The check runs right after `go env -json GOROOT GOVERSION` and before the platform check, so a refused run starts no `go list` and writes nothing on stdout:
+
+| Case | Result |
+| --- | --- |
+| The language version of `GOVERSION` is the same as the analyzer's, or older | The run continues unchanged. The header records the full `GOVERSION` as `go_version`, as always |
+| It is newer | Exit status `1`. The one line on stderr names both full versions, says that the `go` command is a newer Go release than the one that built the analyzer, says that the analyzer's type checker may not read code written for that release, and asks for a `go` command of the analyzer's release or older first on `PATH` |
+| The first space-separated field of `GOVERSION` is not a Go version, as in `devel go1.28-abcdef ...` | Exit status `1`, with a line that says the Go release of the `go` command cannot be told from its version |
+| The first field of the analyzer's own `runtime.Version()` is not a Go version (a development build of the analyzer) | No check |
+
+Only the first space-separated field counts, because `GOVERSION` can carry an experiment after the version, as in `go1.27.3 X:nodwarf5`. `go-analyzer -version` prints the Go release that built the analyzer, which is the newest language version it accepts.
+
+The reason, as far as the sources show. `go/packages` (`golang.org/x/tools` v0.52.0, `packages.go`) gives the type checker the Go version of the module. With a module whose `go.mod` names the newer release, `go/types` reports `package requires newer Go version ... (application built with ...)` for each of its packages (`go/types/check.go`, the `TooNew` check, in Go 1.27.3). The standard library packages carry no module, so they get no version from `go/packages`. A language feature of the newer release that they use is unknown to the older checker, and becomes errors in them and in what depends on them. A file with a newer `//go:build go1.N` line fails the same way. The analysis would then report errors that are about the tool, not about the user's code. The analyzer refuses instead of guessing which run would be affected.
+
+The cost: once a newer Go release is out, a user of that release needs a `go` command of the analyzer's release (or older) first on `PATH`, or a yggdra release built with the newer Go.
+
+- `GOTOOLCHAIN=local` keeps the `go` command from switching to another toolchain, so the version that is checked is the one that loads. The analyzer never downloads a toolchain and never asks for the matching one.
+- The rule was tested offline with fake `go` commands and unit tests of the version comparison, not with a second real Go release. The rules of `./...` and of `std` and `cmd` ([Loading](#loading)) were checked with Go 1.27.3 only, so an older release has only that evidence (docs/initial-plan.md, section 12, question 20).
+- Recorded on 2026-12-06.
+
 ## Loading
 
 - Load the module that contains `<dir>`, with the pattern `./...` from the module's root directory. Nested modules are other modules and are not loaded.
@@ -82,7 +108,7 @@ The analyzer uses the first `go` command on `PATH`. It does not pass its own env
 ## Root and Context
 
 - `analyzer.name` is `go`.
-- `analyzer.version` is `0.0.0` while `schema_version` is `0`. It is never derived from the build time or from the state of a repository.
+- `analyzer.version` is the release's version: the content of the file `VERSION` at the root of the repository, `0.1.0` now. `main.go` keeps it as the constant `analyzerVersion`, because `go:embed` cannot reach a file outside the analyzer's module, and a test compares the constant with the file ([Tests](#tests)). It is never derived from the build time or from the state of a repository, and a plain `go build` gives it.
 - The root is the root directory of the module that contains `<dir>`.
 - `context` contains exactly these keys:
 
@@ -209,6 +235,7 @@ A position that the type checker writes inside its own message, as in `method T.
 
 ## Tests
 
+- `TestCheckGoRelease` tests the rule of [The Go Release](#the-go-release) over version strings: patch levels and release candidates of the analyzer's release, an older release, an experiment suffix, newer releases, and versions that name no release, with the analyzer built by a release and by a development build. `TestRunRefusesANewerGoCommand` runs the analyzer with fake `go` commands first on `PATH`: a newer release is refused with one line, status `1`, an empty stdout, and no `go list`; a newer patch of the same release passes the check and fails later for the fake's own reason.
 - The fixture modules are in `fixtures/go`, and the golden snapshots in `fixtures/snapshots/golden`. The analyzer reproduces each snapshot byte for byte.
 - `fixtures/go/calls` is the fixture of [How Go Constructs Are Recorded](#how-go-constructs-are-recorded): one function for each row of the table that concerns calls and for each reading below it, with a comment that names the record it expects. It type-checks without a diagnostic, so every unresolved call and every call that is no edge is a case of the table, not a failure of the analysis. The calls that cannot type-check are in `fixtures/go/broken`.
 - `extract_test.go` writes small modules and checks the whole list of `calls` edges of each: source, target, certainty, and every site, so an edge that is missing or extra fails the test. Some calls go to a package whose import path sorts after the caller's, because the analyzer must know the declarations of every package before it classifies a call.
@@ -216,6 +243,7 @@ A position that the type checker writes inside its own message, as in `method T.
 - `TestAnalyzed` checks which packages belong to the analyzed code, over constructed packages: every case of the rule for `std` and `cmd` ([Packages](#packages)), and the rule of every other module. `TestStandardLibrary` analyzes `$(go env GOROOT)/src`, the module `std`, with `-goos linux -goarch amd64`: it loads the whole standard library, which takes about 3 s and 800 MiB with an empty build cache. It checks lower bounds and named packages only (more than 300 packages of the module, `go:fmt` with `dir` `fmt`, every `vendor/` package external, no `error` diagnostic), because the numbers follow the release of Go. `cmd` takes about 4 s and 1.6 GiB, so no test analyzes it.
 - A golden snapshot is never edited by hand. `go test -run TestGolden -update .` in `plugins/go-analyzer` rewrites the snapshots from the analyzer's output, and each change is reviewed against this document.
 - Golden tests pass `-goos` and `-goarch`, so the result does not depend on the machine that runs them.
+- `TestVersionMatchesRepository` fails when the constant `analyzerVersion` differs from `VERSION`. A change of `VERSION` changes line 1 of every golden snapshot, so they are regenerated in the same change ([development.md](development.md#version)).
 - `go_version` is the full version of the `go` command. A change of the pinned Go version therefore changes every golden snapshot, and they are regenerated in the same change.
 - The fixture modules need nothing outside the repository and the Go distribution. Their external code comes from the standard library, from a `replace` directive that points at a local directory, or from a `vendor` directory.
 - The analyzer's tests check that no `message` contains an absolute path, because the core cannot ([contract.md](contract.md#diagnostic)).

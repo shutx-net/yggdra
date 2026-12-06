@@ -20,10 +20,16 @@ import (
 )
 
 const (
-	analyzerName    = "go"
-	analyzerVersion = "0.0.0"
+	analyzerName = "go"
 
-	usageLine = "usage: go-analyzer [-goos os] [-goarch arch] [-tags tag,...] <dir>"
+	// analyzerVersion is the release's version, written to the header of every
+	// stream. VERSION at the repository root is the one source of the number.
+	// go:embed cannot reach a file outside this module, so the constant is a copy,
+	// and TestVersionMatchesRepository fails when the two differ
+	// (docs/development.md, "Version").
+	analyzerVersion = "0.1.0"
+
+	usageLine = "usage: go-analyzer -version | go-analyzer [-goos os] [-goarch arch] [-tags tag,...] <dir>"
 
 	// Exit statuses. Anything but zero tells the core to discard the output.
 	exitFailed  = 1 // the analysis could not be done or finished
@@ -81,12 +87,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	goos := fs.String("goos", "", "target operating system")
 	goarch := fs.String("goarch", "", "target architecture")
 	tagList := fs.String("tags", "", "extra build tags, separated by commas")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(stderr, usageLine)
 			return exitInvalid
 		}
 		return fail(exitInvalid, "%v (%s)", err, usageLine)
+	}
+	if *showVersion {
+		// -version stands alone: it takes no other flag and no directory.
+		flagsGiven := 0
+		fs.Visit(func(*flag.Flag) { flagsGiven++ })
+		if flagsGiven != 1 || fs.NArg() != 0 {
+			return fail(exitInvalid, "-version takes no other flag and no directory (%s)", usageLine)
+		}
+		fmt.Fprintf(stdout, "go-analyzer %s (built with %s)\n", analyzerVersion, runtime.Version())
+		return 0
 	}
 	if fs.NArg() != 1 {
 		return fail(exitInvalid, "expected exactly one directory, got %d (%s)", fs.NArg(), usageLine)
@@ -140,6 +157,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	goroot, goVersion, err := isolatedInfo(ctx, goPath, root, env)
 	if err != nil {
 		return fail(exitFailed, "cannot ask the go command for GOROOT and GOVERSION: %v", err)
+	}
+	// Before checkPlatform, so that a refused run starts no go list.
+	if err := checkGoRelease(goVersion, runtime.Version()); err != nil {
+		return fail(exitFailed, "%v", err)
 	}
 	if err := checkPlatform(ctx, goPath, goroot, env); err != nil {
 		var unsupported *platformError

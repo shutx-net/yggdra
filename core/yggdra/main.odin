@@ -29,6 +29,11 @@ run :: proc() -> int {
 	case .Help:
 		fmt.print(usage_text())
 		return EXIT_OK
+	case .Version:
+		line := version_line()
+		defer delete(line)
+		fmt.print(line)
+		return EXIT_OK
 	case .View:
 		return run_view(options)
 	case .Open:

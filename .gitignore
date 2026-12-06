@@ -5,3 +5,4 @@
 /spikes/phase1-viewer/viewer
 /third_party/odin-imgui/*.a
 /bin/
+/dist/

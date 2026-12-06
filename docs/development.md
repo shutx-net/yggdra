@@ -1,6 +1,6 @@
 # Development Environment
 
-The development tools come from the Nix flake at the repository root (`flake.nix` and `flake.lock`). The flake defines shells for `x86_64-linux` and `aarch64-linux`; only `x86_64-linux` has been run.
+The development tools come from the Nix flake at the repository root (`flake.nix` and `flake.lock`). The flake defines shells for `x86_64-linux` and `aarch64-linux`; only `x86_64-linux` has been run. It also defines a second shell, `release`, for `x86_64-linux` only, which builds the release tarball ([Release](#release)). The rest of this document is about the default shell.
 
 ## Entering the Shell
 
@@ -18,6 +18,10 @@ The shell provides Go, gopls, Odin, ols, odinfmt, and raylib. It sets `GOTOOLCHA
 | --- | --- |
 | Go | Minor version in `flake.nix` (`go_1_27`); patch version through `flake.lock` |
 | Odin, ols, odinfmt, raylib, gopls | The nixpkgs revision in `flake.lock` |
+| zig, which compiles and links the release tarball ([Release](#release)) | The nixpkgs revision in `flake.lock` (0.17.1 on 2026-12-06) |
+| The official Go of the container in which [CI](#the-tarball-workflow) checks the release tarball | `GO_VERSION` and `GO_SHA256` in `.github/workflows/tarball.yml`, outside `flake.lock`; it must equal the flake's Go, and the workflow fails when it does not |
+| The AlmaLinux 8 image of that container | `IMAGE` in `.github/workflows/tarball.yml`, a digest, outside `flake.lock`; the packages that `dnf` installs in it are not pinned |
+| The raylib source that the release shell builds, `pkgs.raylib.src` (6.2, with its bundled GLFW 3.5.1), and the Odin, Go, zig, and glibc source archives that it takes license texts from | The nixpkgs revision in `flake.lock` |
 
 `nix flake update` moves nixpkgs, and with it every tool except the Go minor version.
 
@@ -153,6 +157,8 @@ bin/yggdra scan <dir> --output <file>.jsonl -- -goos linux -goarch amd64  # save
 bin/yggdra view <file>.jsonl                                              # shows a saved snapshot
 env XDG_SESSION_TYPE=x11 bin/yggdra open <dir> -- -goos linux -goarch amd64   # the same on X11, through XWayland
 bin/yggdra help                                                           # the usage, with every flag
+bin/yggdra version                                                        # prints `yggdra 0.1.0`; the number is VERSION (see Version)
+bin/go-analyzer -version                                                  # prints `go-analyzer 0.1.0 (built with go1.27.3)`; the Go version is the one that built it
 ```
 
 - `<dir>` is a directory inside a Go module. Everything after `--` goes to the Go analyzer unchanged ([go-analyzer.md](go-analyzer.md#command-line)). The commands above fix the platform, so that the snapshot does not depend on the machine.
@@ -187,8 +193,24 @@ env XDG_SESSION_TYPE=x11 timeout 180 bin/yggdra view <file>.jsonl --script tour 
 - `bench` prints `yggdra: bench ...` lines on stderr, ahead of the usual last line: `layout` (2), `action` (18), `state` (15), and `search` (5), each as [core.md](core.md#scripted-runs) says, and writes the screenshots `bench-<nn>-<state>-<2d|3d>.png`. Their numbers (frame times by part of the frame, the times of the changes and of the search, and of the layout) are evidence that depends on the machine and on its load, taken by the one run that you made: they are not checks, no test compares them with a bound, and a run made while the machine is busy shows it. Read `boxes`, `lines`, and `labels` of a state line by position: the first is how many the last frame drew, the second the time of that part. It draws about a thousand frames (1,040 on the calls fixture, 1,034 on x/tools, and 1,046 on the Go distribution's `std`), and the states with every box expanded are the slowest of them, so a real snapshot takes longer than a fixture, and a slow or a busy machine takes longer again: the commands give it `--max-seconds 900` under `timeout 1200`, and the default of 60 seconds is for the other scripts.
 - `unshare -rn` runs a command in a network namespace that holds a loopback device only. `view` opens its window there too, because the sockets of the Wayland compositor and of XWayland are files, which a network namespace does not hide, so it shows that viewing a snapshot needs no network. `scan` of a real module runs inside it as well and writes the same file, because the analyzer uses no network (the module cache has to hold every dependency).
 - `--frames` and `--script` runs ignore the keyboard and the mouse, use a fixed frame time, and do not ask for vsync. They open a window on the desktop for a few seconds. Wrap every such run in `timeout`.
-- Save the standard output and the standard error of a run together (`> <name>.log 2>&1`), because raylib logs to standard output. A run that opened a window ends with `yggdra: frames=<n> mean_frame_ms=<x>`. `grep -h -E 'WARNING|ERROR' <name>.log` finds nothing on X11, and on Wayland only the lines of GLFW error 65548 ([raylib Under Nix](#raylib-under-nix)). A run whose GPU gives no vertex array for the faces of the boxes logs the `WARNING` line `the faces cannot be kept on the GPU, and are drawn one by one` on either platform, each time it makes the faces again, which is when the view state, the meaning, or the number of shown boxes changes (the key that [core.md](core.md#views) gives), not once, and it draws the same picture more slowly.
+- Save the standard output and the standard error of a run together (`> <name>.log 2>&1`), because raylib logs to standard output. A run that opened a window writes `yggdra: frames=<n> mean_frame_ms=<x>` as the last line of its standard error. In the saved log, raylib's own last lines, such as `INFO: Window closed successfully`, can come after it, because raylib's standard output reaches the file when the program exits. `grep -h -E 'WARNING|ERROR' <name>.log` finds nothing on X11, and on Wayland only the lines of GLFW error 65548 ([raylib Under Nix](#raylib-under-nix)). A run whose GPU gives no vertex array for the faces of the boxes logs the `WARNING` line `the faces cannot be kept on the GPU, and are drawn one by one` on either platform, each time it makes the faces again, which is when the view state, the meaning, or the number of shown boxes changes (the key that [core.md](core.md#views) gives), not once, and it draws the same picture more slowly.
 - Read the screenshots. A script's checks say that the program did what it should, and only the screenshot shows what a user sees.
+
+### Version
+
+The file `VERSION` at the repository root is the single source of the release's number: one line, `0.1.0` now. While the contract is at `schema_version` 0, the number is of the 0.x series ([contract.md](contract.md#snapshots-kept-outside-the-repository)).
+
+- `yggdra` takes the number from `VERSION` when it is compiled (`#load` in `core/yggdra/version.odin`), so no copy of it exists in Odin source.
+- The Go analyzer writes the number as `analyzer.version` in the header of every snapshot. `go:embed` cannot reach a file outside the analyzer's module, so `analyzerVersion` in `plugins/go-analyzer/main.go` is a copy, and `TestVersionMatchesRepository` fails when it differs from `VERSION`.
+- Both numbers are fixed by the source: no build flag, build time, or git state changes them, and a plain `go build` and `odin build` give the right one.
+
+To change the version:
+
+1. Edit `VERSION` and the constant `analyzerVersion` in `plugins/go-analyzer/main.go`.
+2. Run `go test -run TestGolden -update .` in `plugins/go-analyzer`. It changes line 1 of the six golden snapshots and nothing else.
+3. Review the golden diff: `git diff fixtures/snapshots/golden` shows only `analyzer.version` on line 1 of each file.
+4. Run the full check ([Full Check](#full-check)). `core/view` compares the analyzer shown by the snapshot panel with `VERSION`, so it needs no edit. `fixtures/snapshots/valid` and `invalid` keep their own arbitrary analyzer versions, and the header that `stream_test.go` builds itself stays as it is.
+5. The Example of [contract.md](contract.md#example) and `fixtures/snapshots/valid/contract-example.jsonl` are the same text, byte for byte, and its header names the analyzer version. A version change either leaves both at the old number or changes both together, never one. To check it, copy the lines of the Example's fenced `jsonl` block (the only one in the file) into a file and run `cmp` on it and the fixture. The tests of the reader do not depend on the number, because the files of `valid/` carry arbitrary ones.
 
 ### Dear ImGui
 
@@ -218,12 +240,16 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 - It writes what Build writes (`bin/go-analyzer`, `bin/yggdra`, and the Dear ImGui library, which `.gitignore` ignores) and everything else to a temporary directory that it removes. It needs no git, so it runs in a copy made by `git archive` too.
 - It uses the network only as [Go Analyzer](#go-analyzer) says: the module proxy, for the analyzer's dependencies and for `go-cmp`, which `go mod tidy -diff` needs.
 - It takes about a minute when the dev shell is already in the Nix store, and the Dear ImGui build is about half of that.
-- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); or any check of the links in the Markdown files.
+- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; the [release](#release) build, which needs the release shell and takes its own time; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); or any check of the links in the Markdown files.
 - A change to a command above that the script also runs changes the script in the same change, and a change to the script changes this section.
 
 ### CI
 
-[.github/workflows/check.yml](../.github/workflows/check.yml) runs the full check on GitHub Actions for every pull request and every push to `main`. On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, it runs `nix develop -c sh tools/check.sh`. It is the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
+Two workflows run on GitHub Actions for every pull request and every push to `main`. [.github/workflows/check.yml](../.github/workflows/check.yml) (`check`) runs the full check. [.github/workflows/tarball.yml](../.github/workflows/tarball.yml) (`tarball`) builds the release tarball and checks it on a distribution without Nix ([The Tarball Workflow](#the-tarball-workflow)). They are the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
+
+#### The Check Workflow
+
+On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, `check.yml` runs `nix develop -c sh tools/check.sh`.
 
 - The runner gets the dev shell from cache.nixos.org, about 750 MiB to download and 3 GiB unpacked, and builds nothing. Nothing is cached between runs: not the Nix store, not the Go module cache, and not the Go build cache.
 - The runner has no display and no GPU, which the full check does not need. Its `/bin/sh`, with which the tests of `core/plugin` and `core/yggdra` run their fake analyzers, is dash rather than bash. Those tests passed when run with dash from the pinned nixpkgs.
@@ -231,7 +257,144 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 - A new push to a pull request cancels the check that is still running for it. Every push to `main` is checked. A run stops after 30 minutes.
 - Each action is pinned to the full SHA of the commit of a release tag, with the tag in a comment. To move to another release, `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` gives the tag's object. When its type is `tag`, `gh api repos/<owner>/<repo>/git/tags/<sha>` gives the commit. Change the SHA and the comment together.
 - `cachix/install-nix-action` installs the Nix version that it pins (2.36.0 for v32.1.0), which can differ from the Nix of a local machine.
-- CI runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either. Among those are `nix flake check --all-systems` and any check of the links in the Markdown files. Run them by hand when they apply.
+- `check.yml` runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either, apart from the release build and the check of the tarball, which `tarball.yml` runs. Among those that no workflow runs are `nix flake check --all-systems` and any check of the links in the Markdown files. Run them by hand when they apply.
+- Both workflows use the same pins of `actions/checkout` and `cachix/install-nix-action`, and the same permissions, concurrency rule, and Nix options. Change the pins of the two files together.
+
+#### The Tarball Workflow
+
+`tarball.yml` has one job on `ubuntu-24.04` with a timeout of 45 minutes. The build and the check are in one job because passing the tarball to a second job would need an upload, and nothing is uploaded: the workflow has no `actions/upload-artifact`, no release, no tag, and no cache of the tarball, and its token can only read the repository. Its steps are:
+
+1. `actions/checkout` and `cachix/install-nix-action`, pinned as in `check.yml`.
+2. `nix develop .#release -c sh tools/release.sh`: the command of [Release](#release). The runner needs the release shell and the source archives from cache.nixos.org, and the Go module proxy.
+3. The official `go1.27.3.linux-amd64.tar.gz` from https://go.dev/dl/, into `$RUNNER_TEMP`: downloaded, compared with the SHA-256 that the workflow states (`GO_SHA256`), and unpacked.
+4. A comparison of `go env GOVERSION` of that Go with that of the release shell. The step fails when they differ. This is a rule, not a courtesy: the golden snapshot that the check compares byte for byte records the Go release (`context.go_version`), and the analyzer that the tarball holds reports the release of the Go that built it.
+5. `docker run --rm` of the AlmaLinux 8 image, with the checkout mounted read-only at `/src` and the unpacked Go read-only at `/opt/go`. In the container, as root: it stops when `nix` is a command or `/nix` exists; it installs with `dnf` the packages `tar`, `gzip`, `diffutils`, `xorg-x11-server-Xvfb`, `mesa-dri-drivers`, `mesa-libGL`, `libglvnd-glx`, `libX11`, `libXrandr`, `libXinerama`, `libXcursor`, and `libXi`; and runs `PATH=/opt/go/bin:$PATH sh /src/tools/release-check.sh /src/dist/yggdra-<VERSION>-linux-x86_64.tar.gz`, with `<VERSION>` read from `VERSION` of the checkout.
+
+Each step of the container script prints a line that starts with `container:` or `release-check.sh:` and the output of `dnf` goes to a file that is shown only when it fails, so that a failed run can be read from its log. The log of a good run shows the container's glibc (2.28), `ok` for every step of [`tools/release-check.sh`](#checks-without-nix), and the renderer of Mesa (`llvmpipe`).
+
+The pins, and how to move them:
+
+- **The image.** `IMAGE` is `docker.io/library/almalinux@sha256:768bedc3...`, the digest of the index of `almalinux:8` (all architectures; Docker picks the amd64 image of it) of 2026-12-06, AlmaLinux 8.10. `nix run --inputs-from . nixpkgs#skopeo -- inspect docker://docker.io/library/almalinux:8` prints it as `Digest`, and it is the SHA-256 of the output of the same command with `--raw`. The image is pinned, so a new build of `almalinux:8` does not reach CI until someone changes the digest. The packages that `dnf` installs are not pinned: they come from the AlmaLinux 8 repositories on the day of the run (Mesa 23.1.4 with LLVM 17.0.6 and Xvfb 1.20.11 on 2026-12-06).
+- **Go.** `GO_VERSION` and `GO_SHA256` name the official release archive. https://go.dev/dl/?mode=json&include=all lists every file with its `sha256`; take the entry of `go<version>.linux-amd64.tar.gz` and check the value against the file that you download. A lock update that moves the flake's Go (`nix flake update`) changes `go env GOVERSION` of the release shell, and the comparison step then fails until the two values follow it. Change them together with the golden snapshots ([Version](#version) describes the golden update).
+
+What it covers, and what it does not:
+
+- It runs the tarball on glibc 2.28, the floor of the release, on a system that has no Nix: the libraries that `yggdra` loads at start, `version` of both programs, `scan` of `fixtures/go/calls` against `fixtures/snapshots/golden/calls.jsonl`, `open` and `view` with `--script calls` in a window, and the refusal of a newer `go` command.
+- The window is X11 through Xvfb, drawn by Mesa's software renderer (`llvmpipe`, OpenGL 4.5). Wayland and a GPU driver are not covered: the container has no Wayland libraries, and the checks of the screenshots say only that they exist and are not empty, not that they are right.
+- It runs on the x86-64 hardware of the runner, so it shows that the tarball runs there, not that it runs on an x86-64-v2 CPU that lacks AVX. [Checks of the Programs](#checks-of-the-programs) covers the floor.
+- The docker run needs Docker, which the runner has and this development machine does not. The same steps ran on this machine on 2026-12-06 in the unpacked layer of the pinned image, with `bwrap` as uid 0 of a user namespace and with `/src` and `/opt/go` mounted the same way: `dnf` installed the packages, and `tools/release-check.sh` passed. That is a rehearsal of the container script, not a run of the workflow.
+
+## Release
+
+```bash
+nix develop .#release -c sh tools/release.sh   # from any directory in the repository
+```
+
+This builds `dist/yggdra-<VERSION>-linux-x86_64.tar.gz` and `dist/yggdra-<VERSION>-linux-x86_64.tar.gz.sha256` from the committed tree and prints their path and checksum. `<VERSION>` is the file [VERSION](#version). `.gitignore` ignores `dist/`. Nothing is published: no tag, no GitHub Release, and no upload.
+
+It needs Nix and the network on a first run, as [Build](#build) does. The release shell comes from the Nix cache, and so do the source archives that its `YGGDRA_*` variables name: raylib, Odin (151 MiB, for its license), Go, zig, and glibc (for their license texts). The Go module proxy gives the analyzer's modules. Later runs need nothing but the store and the module cache. The release shell is the second dev shell of `flake.nix`, for `x86_64-linux` only. It holds the same Go and Odin as the default shell, and zig, `wayland-scanner`, `make`, binutils, and git. It has no package: the flake gains a shell and nothing else.
+
+[CI](#the-tarball-workflow) builds the tarball with this command for every pull request and checks it on a distribution without Nix with [tools/release-check.sh](#checks-without-nix) ([.github/workflows/tarball.yml](../.github/workflows/tarball.yml)); it uploads nothing.
+
+It stops at the first step that fails, with the log of that step. The checks of the finished programs run every rule before they fail, so that one run shows every problem. Outside the release shell it stops at once with a line naming the first missing tool or variable.
+
+### What It Does
+
+1. It warns, and goes on, when tracked files differ from `HEAD`: the tarball is built from `git archive HEAD`, unpacked into a temporary directory that the script removes on every way out, so that those changes are not in it. It writes nothing into the working tree except `dist/`, and it needs no root. It keeps zig's cache in the temporary directory too, so zig writes nothing into the home directory. The Go tool uses its module cache and build cache as usual.
+2. It writes wrapper scripts for `zig cc`, `zig c++`, and `zig ar`. `zig cc` is the C and C++ compiler and the linker, with `-target x86_64-linux-gnu.2.28 -mcpu=x86_64_v2`.
+3. It builds Dear ImGui with `third_party/build-imgui.sh` of the unpacked tree (`CXX` and `AR` name the wrappers), so the library of the dev build is not touched.
+4. It copies raylib's source from the Nix store (`pkgs.raylib.src`, the raylib 6.2 that the dev shell links) and builds it with raylib's own Makefile: `PLATFORM=PLATFORM_DESKTOP_GLFW`, `GLFW_LINUX_ENABLE_X11=TRUE`, `GLFW_LINUX_ENABLE_WAYLAND=TRUE`, `RAYLIB_LIBTYPE=STATIC`, and `RAYLIB_MODULE_AUDIO=FALSE`. The headers of Xlib and Wayland come from `YGGDRA_RELEASE_INCLUDE`. Before the build it compares the third-party files of raylib's sources with [tools/release-notices](#notices), and after it checks what the compiler read.
+5. It builds Odin's objects with `odin build core/yggdra -build-mode:obj -vet -strict-style -microarch:x86-64-v2`, and links all of them with the Dear ImGui archive, `libraylib.a`, and `-lm -ldl -lpthread -lrt` through `zig cc`.
+6. It builds the analyzer in `plugins/go-analyzer`: `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOFLAGS= GOEXPERIMENT= go build -trimpath -buildvcs=false`. The variables that change the binary are set for the command, so the caller's Go environment cannot reach it: `GOAMD64=v1` is Go's default and is within the x86-64-v2 floor.
+7. It checks the two programs ([Checks](#checks-of-the-programs)).
+8. It writes the notices ([Notices](#notices)), the files of the tarball, and the tarball.
+
+The tarball holds one directory, `yggdra-<VERSION>-linux-x86_64/`, with `yggdra` and `go-analyzer` (mode 0755), the repository's `README.md` and `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `licenses/`. It is written with GNU tar `--sort=name --owner=0 --group=0 --numeric-owner --mtime=@<commit time of HEAD>` and `gzip -n`.
+
+### Targets
+
+- glibc 2.28 and later. 2.28 is the floor of `manylinux_2_28` and of RHEL 8 and its rebuilds, the oldest enterprise distributions that are still supported. `zig cc` links against glibc 2.28's symbol versions whatever the host has, which no gcc of the dev shell can do. If a link at 2.28 ever fails because of a newer glibc function, raise the target to the lowest version that links, and change the floor in the script, here, and in the README.
+- x86-64-v2 CPUs (SSE4.2 and POPCNT, about 2009 and later). Odin's default for amd64 is already x86-64-v2: the 89 objects of `core/yggdra` are identical with and without `-microarch:x86-64-v2`, and `-microarch:x86-64-v3` changes 62 of them (checked on 2026-12-06 with Odin dev-2026-11). The flag is kept so that a change of that default cannot raise the floor unseen. The zig wrappers pass `-mcpu=x86_64_v2` for raylib, GLFW, and Dear ImGui.
+- raylib is built by its own Makefile, with its bundled GLFW 3.5.1 for X11 and Wayland. The dev shell uses nixpkgs' raylib, which uses nixpkgs' GLFW 3.4 and finds its libraries by store path ([raylib Under Nix](#raylib-under-nix)). The same raylib source and the same Odin binding are used in both builds.
+- Two switches differ from raylib's defaults. `SUPPORT_CLIPBOARD_IMAGE` is off, because `GetClipboardImage` calls Xlib directly, which would make libX11 a link-time dependency, and yggdra never reads an image from the clipboard. The audio module is left out, because yggdra plays no sound.
+- No C++ runtime is linked. The Dear ImGui archive is built without exceptions and RTTI and needs only `__cxa_atexit` from outside, which glibc provides. [third_party/README.md](../third_party/README.md#the-release) says the same.
+
+### Libraries
+
+The NEEDED entries of `yggdra` are a subset of `libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1`, and `ld-linux-x86-64.so.2`, and every glibc has them. GLFW opens the others when the window opens (`_glfwPlatformLoadModule`, read in the GLFW 3.5.1 source of raylib 6.2, `src/external/glfw/src` on 2026-12-06):
+
+| Platform | Required | Optional |
+| --- | --- | --- |
+| X11 | `libX11.so.6`; `libGLX.so.0`, or else `libGL.so.1` (GLX, `glx_context.c`) | `libXrandr.so.2`, `libXinerama.so.1`, `libXcursor.so.1`, `libXi.so.6`, `libX11-xcb.so.1`, `libXrender.so.1`, `libXext.so.6`, `libXxf86vm.so.1` (each only improves a feature) |
+| Wayland | `libwayland-client.so.0`, `libwayland-cursor.so.0`, `libwayland-egl.so.1`, `libxkbcommon.so.0`, `libEGL.so.1` | `libdecor-0.so.0` (window decorations; GLFW draws its own without it) |
+
+- On Wayland, GLFW loads `libOpenGL.so.0` or else `libGL.so.1` for OpenGL's entry points when the EGL library lacks `EGL_KHR_get_all_proc_addresses` (`egl_context.c`). Mesa and GLVND have it, so the library is needed in practice only with an unusual EGL.
+- GLFW also names `libvulkan.so.1` (used only when a program calls its Vulkan functions), `libOSMesa.so.8` (only for the OSMesa context API), and `libGLESv2.so.2` and `libGLESv1_CM.so.1` (only for OpenGL ES contexts). yggdra uses none of them.
+- With no display or no GPU driver, the window does not open. The GL drivers come from the system, as under [raylib Under Nix](#raylib-under-nix).
+
+### Checks of the Programs
+
+`tools/release.sh` fails the build unless all of these hold. `sh tools/release.sh check <yggdra> <go-analyzer>` runs only these, in the release shell, on two programs that exist.
+
+- `yggdra`'s interpreter is `/lib64/ld-linux-x86-64.so.2`, and it has no RPATH or RUNPATH (`readelf -l`, `readelf -d`).
+- Its NEEDED entries are in the list above.
+- The highest `GLIBC_` symbol version that it references (`objdump -T`, sorted with `sort -V`) is at most 2.28.
+- `objdump -d --no-show-raw-insn` finds no instruction of the x86-64-v3 level. That is every mnemonic that starts with `v`, which every AVX, AVX2, FMA, and AVX-512 instruction has, the scalar ones too (`vfmadd213ss`, `vdivsd`), which use no `%ymm` or `%zmm` register; and the integer instructions of BMI1 and BMI2 (`andn`, `bextr`, `blsi`, `blsmsk`, `blsr`, `bzhi`, `mulx`, `pdep`, `pext`, `rorx`, `sarx`, `shlx`, `shrx`), `lzcnt`, and `movbe`. The mnemonics `verr` and `verw` are not VEX and are let through; no other x86-64 mnemonic starts with `v`, except the virtualization instructions `vm*`, which no program of the release holds. `tzcnt` is let through: it is `rep bsf`, which an older CPU runs as `bsf`, and zig emits it for x86-64-v2 too (`yggdra` has 107 of them, and none of the instructions above). This is a check of the listing, not of a run: data in an executable section can be disassembled as an instruction, and an instruction that the list does not name would pass.
+- `go-analyzer` has no program interpreter, so it is statically linked, and `go-analyzer -version` prints `go-analyzer <VERSION> (built with <the Go version of the shell>)`.
+
+Each rule was shown to fail first, on programs that break it: the dev build `bin/yggdra` (a `/nix/store` interpreter, a RUNPATH, the extra NEEDED entries `libraylib.so.620` and `libstdc++.so.6`, and `GLIBC_2.43`), a program built with `gcc -O3 -mavx2` (the AVX register), a program of scalar float code built with `zig cc -mcpu=x86_64_v3 -O2` (`vfmadd213ss` and `vdivsd` on `%xmm`, which the first rule, a search for `%ymm` and `%zmm`, let through), a program of integer shifts, a count of leading zeros, and a 128-bit product built the same way (`shlx`, `shrx`, `sarx`, `lzcnt`, `andn`, and `mulx`, which the second rule, a search for mnemonics that start with `v`, let through), and `bin/yggdra` given as the analyzer (an interpreter and another `-version` line).
+
+### Notices
+
+`THIRD-PARTY-NOTICES.md` names the components that are linked into either program and that the build knows, with the version, the license as the pinned file states it, where it comes from, and the file in `licenses/` that holds the text. It is not proved complete: the checks below catch a change of a known component, not an unknown one inside Odin's packages or the Go standard library. Found by reading the sources and `nm` of `yggdra` on 2026-12-06, and not named in the notices: Odin's `core:strconv` holds ports under the Boost Software License 1.0 (`fast_float.odin` from ffc.h, and `zmij.odin`, the Żmij float formatting), and Odin's `base:runtime` holds parts of LLVM's compiler-rt under the Apache License v2.0 with LLVM Exceptions (`internal_i128.odin`). Both licenses exempt a binary copy from the duty to carry their text, so the notices leave them out. Nothing else was searched for: a package of Odin or of the Go standard library that holds a notice of its own would not be found by the script. The script copies each text from the pinned source, checks that the file still contains the words that the notices rely on, and fails when it does not, or when `third_party/README.md` no longer names the vendored commits. A new component is a change of the script.
+
+- yggdra's own `LICENSE` (MIT) is at the top of the tarball. The components are: Odin's base, core, and `vendor:raylib` packages (the `LICENSE` of the Odin source archive), raylib, GLFW, Dear ImGui with its three stb files and its two embedded fonts, odin-imgui, Odin's `core:unicode` tables, zig's compiler-rt, the glibc start files and `libc_nonshared.a` that zig links, the Go standard library, and the Go modules that `go version -m` lists for `go-analyzer`.
+- zig links more than its own code into every program, and the notices say what (`nm` of `yggdra` shows it). The first part is its compiler-rt, written in Zig (`__divti3`, `__modti3`, `__udivti3`, `__umodti3`, `__udivmodti4`, `__floattidf`, `__fixdfti`, `__fixunsdfti`, `__extendhfsf2`, `__truncdfhf2`, `__truncsfhf2`), which falls under the MIT license of the Zig project. The sources that define these symbols carry no other notice. The second part is the glibc start file `crt1.o` (`_start`, `_IO_stdin_used`) and the members of `libc_nonshared.a` that the link needs (`__libc_csu_init`, `__libc_csu_fini`, and `stat`), which zig builds from its copy of the glibc sources. They are LGPL-2.1-or-later, and each of those sources but `init.c` (one constant) adds an unlimited permission to link its compiled version into programs, in the header that `licenses/glibc-start-files.txt` copies. The text of the LGPL is `COPYING.LESSERv2` of the pinned glibc source archive. The Zig library also holds the Apache-licensed sources of libc++, libunwind, and others, but no C++ runtime and no unwinder is linked, and zig builds `libubsan_rt.a` but `yggdra` has no `ubsan` symbol. For `init.c`, the one file without the permission, the project owner decided on 2026-12-06 that the notice and the text of the LGPL are enough: the file holds one constant, `_IO_stdin_used`, and the same `crt1.o` is linked into every C program that gcc builds against glibc, the dev build included.
+- The Go distribution that nixpkgs installs has no `LICENSE`, so its text comes from the Go source archive (`YGGDRA_GO_SRC`).
+- Dear ImGui embeds two fonts as compressed data in `third_party/imgui/imgui_draw.cpp`, ProggyClean (`ProggyClean.ttf`, MIT, Copyright (c) 2004, 2005 Tristan Grimmer) and a minimal ProggyForever (`ProggyForever-Regular-minimal.ttf`, MIT, Copyright (c) 2026 Disco Hello and Copyright (c) 2019, 2023 Tristan Grimmer). `nm` of `yggdra` shows both blobs. Each notice is the comment of its section in the file, which names the license and the copyright and holds no permission text. `licenses/dear-imgui-fonts.txt` copies the two comments with `awk` from the unpacked source, and the script fails when a section or a notice line is gone. The notices say that the MIT permission text of `licenses/dear-imgui.txt` is the one that applies, which is the one assumption in this component.
+- Odin's `core:unicode` is linked (`nm` shows its tables: `char_properties`, and the `*_ranges16`, `*_ranges32`, `*_singles16`, and `*_singles32` tables behind `is_letter`, `is_upper`, `is_number`, and the other `is_` procedures). `core/unicode/generated.odin` says that it is generated from `UnicodeData.txt` and `PropList.txt` of the Unicode Character Database, under the UNICODE LICENSE V3, and holds the text of that license in its header comment. `licenses/unicode.txt` copies the text from the line of its title to its last sentence, with `awk` from the pinned Odin source; the script fails when the title, the last sentence, the permission words, or the copyright line (`Copyright © <years> Unicode, Inc.`, which the notices quote) is no longer there. The other linked file of the package, `tables.odin` (only `char_properties`, a Latin-1 table), `fold.odin`, `letter.odin`, and `inrange.odin` carry no notice, and the unlinked tables of `tables.odin` that cite Unicode 15.1.0 are not in the program. The package `core:unicode/utf8` has no notice and links no data of the Unicode Character Database.
+- raylib's third-party files are recorded in [tools/release-notices/raylib-external.list](../tools/release-notices/raylib-external.list), with each text in `tools/release-notices/raylib-external/`. The script fails when the set of `#include "external/..."` lines of the sources that it compiles (`rcore.c` with `platforms/rcore_desktop_glfw.c`, `rshapes.c`, `rtextures.c`, `rtext.c`, `rmodels.c`, `rglfw.c`, and `rlgl.h`) or of the Wayland protocol files differs from the list, when a recorded text is not the recorded lines of the pinned file, or, after the build, when the headers that the compiler read (`-MMD`) differ from those that the list marks as built. A raylib update that changes any of this fails the build until the notices follow. To record a file, read its license, set its `lines`, and copy them: `sed -n '<from>,<to>p' <raylib source>/src/<path> >tools/release-notices/raylib-external/<name>.txt`, where `<name>` is the path below `external/` with `/` replaced by `-`, plus `.txt`.
+- The script reads `tools/release-notices` from the tree that it stands in, and everything else from the archive. In CI the two are the same commit. A change to the notices can be built before it is committed.
+
+### Checked on NixOS
+
+The tarball is built for systems that have `/lib64/ld-linux-x86-64.so.2`, and NixOS has none, so it cannot run there as it is, and the script does not run it: running it on a distribution without Nix is the separate check of [Checks Without Nix](#checks-without-nix). On this machine the result was checked through a patched copy, which is not a check outside Nix: extract the tarball, run `patchelf --set-interpreter <glibc>/lib/ld-linux-x86-64.so.2` on the copy of `yggdra` (an explicit call of `ld.so` would make `/proc/self/exe` the loader and break the analyzer lookup), and set `LD_LIBRARY_PATH` to `/run/opengl-driver/lib` and the `lib` directories of the `.out` outputs of libglvnd, libx11, libxrandr, libxinerama, libxcursor, libxi, libxext, libxrender, libxfixes, wayland, libxkbcommon, libxcb, libxau, and libxdmcp. Then `version`, `scan` of `fixtures/go/calls` (equal to `fixtures/snapshots/golden/calls.jsonl` byte for byte), and `open` and `view` with `--script calls` ran on Wayland and on X11 and exited 0 ([Scripted Runs](#scripted-runs)).
+
+### Checks Without Nix
+
+```bash
+sh tools/release-check.sh dist/yggdra-<VERSION>-linux-x86_64.tar.gz   # on a glibc system that has the tools below
+```
+
+[tools/release-check.sh](../tools/release-check.sh) is a POSIX `sh` script that checks a tarball on the system that runs it. [CI](#the-tarball-workflow) runs it in an AlmaLinux 8 container. It needs no Nix, no git, and no network. It finds the repository from its own path (the fixtures and `VERSION` come from there), keeps its own files in a temporary directory that it removes, and does not refuse to run where Nix exists, so it can be run on any glibc system. It runs the programs of the tarball, so run it only on one that you built.
+
+It needs `tar`, `gzip`, `cmp`, `ldd`, `timeout`, `Xvfb`, and a `go` command on `PATH` of the same release as the flake's Go (the golden snapshot records it), and, for the windows, Mesa's OpenGL and the X11 libraries of [Libraries](#libraries). It keeps going after a failed step and exits 1 when any failed. For each step it prints `release-check.sh: == <step>`, then `ok` or `FAILED` with the time, as [`tools/check.sh`](#full-check) does, and the last line is `release-check.sh: all checks passed` or `release-check.sh: failed:` with the names. The steps:
+
+1. `tools`: the programs that the script needs exist.
+2. `unpack`: the tarball holds one directory, `yggdra-<VERSION>-linux-x86_64`, with `yggdra` and `go-analyzer` (executable), `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `licenses/`.
+3. `libraries`: it prints the system's glibc, and `ldd` of `yggdra` finds no `not found`.
+4. `yggdra-version`: `yggdra version` prints exactly `yggdra <VERSION>`.
+5. `go-analyzer-version`: `go-analyzer -version` prints `go-analyzer <VERSION> (built with <go>)`, where `<go>` is the first field of `go env GOVERSION` of the system.
+6. `scan`: `yggdra scan fixtures/go/calls --output <tmp>/calls.jsonl -- -goos linux -goarch amd64` exits 0 and writes the bytes of `fixtures/snapshots/golden/calls.jsonl`.
+7. `xvfb`: it starts `Xvfb :99 -screen 0 1280x800x24 -nolisten tcp`, waits at most 10 seconds for `/tmp/.X11-unix/X99`, and stops the server on every way out. It fails when that socket exists already.
+8. `open` and `view`: `timeout 180 yggdra open fixtures/go/calls --script calls --out-dir <tmp>/open -- -goos linux -goarch amd64` and `timeout 180 yggdra view <tmp>/calls.jsonl --script calls --out-dir <tmp>/view`, each with both streams in one log and with the environment `DISPLAY=:99`, `XDG_SESSION_TYPE=x11`, and no `WAYLAND_DISPLAY`, so that a Wayland desktop cannot take the run. Each must exit 0, name `GLFW - X11` in the log, have a `yggdra: frames=` line in the log (raylib's own `INFO: Window closed successfully` can come after it in a log of both streams, [Scripted Runs](#scripted-runs)), and write at least one screenshot `70` to `79` of the script, none of them empty (ten when the script runs through).
+9. `newer-go`: a fake `go` first on `PATH` that reports `go1.99.0` makes `yggdra scan` exit 1 with `go1.99.0` in its output and write no file.
+
+Outside that directory, `Xvfb` makes `/tmp/.X99-lock` and `/tmp/.X11-unix/X99`, which are removed when the server stops on a clean exit (a killed script can leave them), and the programs that the script runs write their caches under `$HOME`: the Go build cache, and Mesa's shader cache.
+
+After the steps it prints the `WARNING` and `ERROR` lines and the GL vendor, renderer, and version lines of the two windowed logs, for the record. It does not judge them: on 2026-12-06 the renderer was `llvmpipe (LLVM 17.0.6, 256 bits)` with `4.5 (Core Profile) Mesa 23.1.4`, and there was no `WARNING` or `ERROR` line.
+
+The script was shown to fail first on a tarball whose `yggdra` is a script that prints `yggdra 9.9.9`: the step `yggdra-version` failed, with the printed and the expected text, and so did the steps that need a real `yggdra` (`libraries`, `scan`, `newer-go`). The machine that ran it had no `Xvfb`, so `tools`, `xvfb`, `open`, and `view` failed too, each naming what was missing.
+
+### Evidence of 2026-12-06
+
+These are the facts of the runs on this machine (16 CPUs, with the release shell, the source archives, and the module cache already in place). They change with the machine and with the pinned versions.
+
+- A run takes 40 to 70 s, depending on the load of the machine: Dear ImGui 18 to 31 s, raylib 7 to 14 s, Odin 0 to 1 s, the link 11 to 18 s, and the analyzer 0 to 9 s (the Go build cache decides). The first run adds the downloads.
+- It printed `raylib 6.2 with GLFW 3.5.1, zig 0.17.1, target glibc 2.28, go1.27.3, Odin dev-2026-11a`. The tarball is 9.3 MB, `yggdra` is 11.9 MB, and `go-analyzer` is 8.7 MB.
+- `yggdra` has the NEEDED entries `libm.so.6`, `libc.so.6`, `ld-linux-x86-64.so.2`, `libpthread.so.0`, and `libdl.so.2`, and references `GLIBC_2.27` at most. 2.28 is the target that zig links against, and the promised floor. `go-analyzer -version` prints `go-analyzer 0.1.0 (built with go1.27.3)`.
+- The ten screenshots of `view fixtures/snapshots/golden/calls.jsonl --script calls` from the tarball's `yggdra` are byte for byte the same as those of the dev build `bin/yggdra`, on Wayland and on X11.
+- Two runs of the script give tarballs that differ in `yggdra` alone: Odin stores the absolute path of every source file, with the random name of the temporary directory, in the program (53 strings in the run that was looked at). Everything else, `go-analyzer` included, is the same. The tarball is therefore not reproducible bit for bit yet; a fixed build path would make it so.
 
 ## Viewer Spike
 
@@ -336,7 +499,7 @@ The vendored library, its build, the context, the backend, and the texture reset
 - nixpkgs' Odin also points `raygui` at a system library, which the shell does not provide. Programs that call no raygui procedures link without it.
 - `vendor:raylib/rlgl` does not link under nixpkgs' Odin. The patch above leaves `rlgl/rlgl.odin` alone, and it still names `../linux/libraylib.a`, which nixpkgs deletes, so a program that imports it fails with `cannot find -l:.../vendor/raylib/rlgl//../linux/libraylib.a`. `libraylib.so` exports the `rl*` procedures, so [rlgl.odin](../core/renderer/rlgl.odin) in `core/renderer` declares each one it uses in a `foreign` block against `system:raylib`, with `link_prefix = "rl"`, and nothing imports `vendor:raylib/rlgl`. The spike's [rlgl.odin](../spikes/phase1-viewer/rlgl.odin) is the original that it was ported from.
 - GLFW chooses between Wayland and X11 when raylib opens its window. GLFW 3.4 follows `XDG_SESSION_TYPE` when the matching `WAYLAND_DISPLAY` or `DISPLAY` is set, and otherwise tries Wayland first. In a Wayland session, `env XDG_SESSION_TYPE=x11` runs a program on X11 through XWayland. Unsetting `WAYLAND_DISPLAY` alone does not, because `libwayland` then connects to `wayland-0` anyway. raylib's INFO line `PLATFORM: DESKTOP (GLFW - <platform>)` names the result. On Wayland, raylib also logs `WARNING: GLFW: Error: 65548` three times at startup, because a Wayland client can neither read nor set its window position.
-- Programs built in the shell refer to store paths. They are for local development, not for distribution.
+- Programs built in the shell refer to store paths. They are for local development, not for distribution. [Release](#release) builds the program that is: it uses raylib's own build and zig instead.
 
 ## Running Without a Display
 

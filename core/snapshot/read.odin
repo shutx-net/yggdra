@@ -536,7 +536,7 @@ decode_header :: proc(r: ^Reader, obj: Json_Object) -> bool {
 	// The version comes first, so that an unknown version is reported as
 	// such and not as a missing or unknown key.
 	version := required_integer(r, obj, "schema_version", "header: schema_version") or_return
-	if version.value != 0 {
+	if version.value != SCHEMA_VERSION {
 		return fail(r, .Unsupported_Version, "header: schema_version")
 	}
 	check_keys(r, obj, HEADER_KEYS[:], "header: unknown key") or_return

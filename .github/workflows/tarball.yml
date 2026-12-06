@@ -1,0 +1,86 @@
+# The release tarball: builds it with tools/release.sh in the Nix release shell, then checks it inside an
+# AlmaLinux 8 container (glibc 2.28, the release's floor, and no Nix) with tools/release-check.sh. It uploads
+# nothing. What each step does, and how the pins are chosen and updated: docs/development.md#ci
+name: tarball
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request cancels its running check; every push to main is checked.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  tarball:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # The official Go that the container uses, from https://go.dev/dl/?mode=json&include=all. It must be
+      # the release of the flake's Go: the golden snapshot that the check compares with records it.
+      GO_VERSION: go1.27.3
+      GO_SHA256: 65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+      # The index of the image of docker.io/library/almalinux:8 (all architectures; the amd64 manifest of it is
+      # sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce), of 2026-12-06, AlmaLinux 8.10.
+      IMAGE: docker.io/library/almalinux@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342 # 8
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          # Also the action's default; stated because the release shell is a flake.
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build the tarball
+        run: nix develop .#release -c sh tools/release.sh
+      - name: Get the official Go
+        run: |
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/go.tar.gz" "https://go.dev/dl/$GO_VERSION.linux-amd64.tar.gz"
+          echo "$GO_SHA256  $RUNNER_TEMP/go.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/go-unpacked"
+          tar -xzf "$RUNNER_TEMP/go.tar.gz" -C "$RUNNER_TEMP/go-unpacked"
+      - name: Compare the two Go releases
+        run: |
+          official=$(GOTOOLCHAIN=local "$RUNNER_TEMP/go-unpacked/go/bin/go" env GOVERSION)
+          flake=$(nix develop .#release -c env GOTOOLCHAIN=local go env GOVERSION)
+          echo "official Go: $official, the flake's Go: $flake"
+          if [ "$official" != "$flake" ]; then
+            echo "The Go of the container must be the flake's Go (docs/development.md#ci): change GO_VERSION and GO_SHA256" >&2
+            exit 1
+          fi
+      - name: Check the tarball on AlmaLinux 8
+        run: |
+          version=$(tr -d '\n' < VERSION)
+          # shellcheck disable=SC2016
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/src:ro" \
+            --volume "$RUNNER_TEMP/go-unpacked/go:/opt/go:ro" \
+            --env GOTOOLCHAIN=local \
+            --env VERSION="$version" \
+            "$IMAGE" sh -euc '
+              echo "container: == no Nix"
+              if command -v nix >/dev/null 2>&1 || [ -e /nix ]; then
+                echo "container: Nix is in the container" >&2
+                exit 1
+              fi
+              echo "container: ok, $(. /etc/os-release && echo "$PRETTY_NAME"), $(getconf GNU_LIBC_VERSION)"
+              echo "container: == dnf"
+              if ! dnf -q -y install tar gzip diffutils xorg-x11-server-Xvfb mesa-dri-drivers mesa-libGL libglvnd-glx libX11 libXrandr libXinerama libXcursor libXi >/tmp/dnf.log 2>&1; then
+                cat /tmp/dnf.log
+                echo "container: FAILED dnf" >&2
+                exit 1
+              fi
+              echo "container: ok dnf: $(rpm -q xorg-x11-server-Xvfb mesa-dri-drivers mesa-libGL libglvnd-glx libX11 | tr "\n" " ")"
+              echo "container: == release-check"
+              PATH=/opt/go/bin:$PATH
+              export PATH
+              sh /src/tools/release-check.sh "/src/dist/yggdra-$VERSION-linux-x86_64.tar.gz"
+            '

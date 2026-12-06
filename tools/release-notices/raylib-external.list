@@ -1,0 +1,52 @@
+# The third-party code that raylib 6.2 (the source that flake.lock pins) names outside the GLFW sources:
+# the headers that its sources include as "external/...", and the Wayland protocol files that its bundled
+# GLFW turns into C code. tools/release.sh reads this file when it builds the release tarball.
+#
+# One entry per line, with fields separated by '|' (a field never contains one):
+#   path|built|lines|version|license|copyright
+# path       the file, below raylib's src/
+# built      yes when this build compiles the file into yggdra (the compiler's dependency lists show it, and
+#            release.sh fails when they disagree), no when raylib's sources only name it
+# lines      the line ranges of the file that hold the license and copyright text, as from-to, joined by ','
+#            ('-' when the file holds none). The text in raylib-external/<name>.txt is those lines, copied
+#            byte for byte. release.sh compares them with the pinned file and fails on a difference
+# version    the version that the file states, or '-'
+# license    the license as the file states it
+# copyright  who holds it, as the file states it
+#
+# release.sh fails when the set of "external/..." includes of the sources that it compiles, or of the
+# Wayland protocol files, differs from the paths below, or when a file is missing from the pinned source.
+# After a raylib update, record each new file here and remove what is gone: read the file's license, set
+# its lines, and copy its text with the commands in docs/development.md#release.
+external/cgltf.h|yes|7219-7240,6876-6900|1.15|MIT (and MIT for jsmn, which cgltf.h contains)|Copyright (c) 2018-2021 Johannes Kuhlmann; jsmn: Copyright (c) 2010 Serge A. Zaitsev
+external/cgltf_write.h|no|1544-1565|1.15|MIT|Copyright (c) 2019-2021 Philip Rideout
+external/dirent.h|no|1-20|-|permission notice of Kevlin Henney (Windows only)|Copyright Kevlin Henney, 1997, 2003
+external/glad.h|yes|2042-2063|glad 2.0.0-beta|the header names no license for the loader; it contains khrplatform.h under the Khronos license|Copyright (c) 2008-2018 The Khronos Group Inc.
+external/glad_gles2.h|no|4-4|glad 2.0.2|(WTFPL OR CC0-1.0) AND Apache-2.0, as its SPDX tag says|-
+external/m3d.h|yes|5-25|1.0.0|MIT (its PNG decoder derives from stb_image v2.13, public domain)|Copyright (C) 2020 bzt
+external/par_shapes.h|yes|2135-2155|-|MIT|Copyright (c) 2019 Philip Rideout
+external/pep.h|no|3-14|-|CC0, as line 14 says|ENDESGA and contributors
+external/qoi.h|yes|1-5|-|MIT, as its SPDX tag says|Copyright (c) 2021, Dominic Szablewski
+external/rlsw.h|no|64-84|1.6|MIT|Copyright (c) 2025-2026 Le Juez Victor
+external/rltexgpu.h|yes|66-83|1.2|zlib/libpng|Copyright (c) 2013-2026 Ramon Santamaria
+external/rprand.h|yes|41-58,254-262,294-302|1.1|zlib/libpng (its Xoshiro128** and SplitMix64 generators are CC0)|Copyright (c) 2023 Ramon Santamaria; the generators: David Blackman and Sebastiano Vigna
+external/sdefl.h|yes|70-108|-|MIT or public domain (Unlicense)|Copyright (c) 2020-2023 Micha Mettke
+external/sinfl.h|yes|71-109|-|MIT or public domain (Unlicense)|Copyright (c) 2020-2023 Micha Mettke
+external/stb_image.h|yes|7948-7988|2.30|MIT or public domain (Unlicense)|Copyright (c) 2017 Sean Barrett
+external/stb_image_resize2.h|yes|10639-10679|2.18|MIT or public domain (Unlicense)|Copyright (c) 2017 Sean Barrett
+external/stb_image_write.h|yes|1684-1724|1.16|MIT or public domain (Unlicense)|Copyright (c) 2017 Sean Barrett
+external/stb_perlin.h|yes|388-428|0.5|MIT or public domain (Unlicense)|Copyright (c) 2017 Sean Barrett
+external/stb_rect_pack.h|yes|583-623|1.01|MIT or public domain (Unlicense)|Copyright (c) 2017 Sean Barrett
+external/stb_truetype.h|yes|5039-5079|1.26|MIT or public domain (Unlicense)|Copyright (c) 2017 Sean Barrett
+external/tinyobj_loader_c.h|yes|2-22|-|MIT|Copyright (c) 2016 - 2019 Syoyo Fujita and many contributors
+external/vox_loader.h|yes|2-22|1.01|MIT|Copyright (c) 2021 Johann Nadalutti
+external/win32_clipboard.h|no|-|-|the header states none (Windows only)|-
+external/glfw/deps/wayland/fractional-scale-v1.xml|yes|3-24|-|MIT (as the protocol file states it)|Copyright (c) 2022 Kenny Levinsen
+external/glfw/deps/wayland/idle-inhibit-unstable-v1.xml|yes|4-25|-|MIT (as the protocol file states it)|Copyright (c) 2015 Samsung Electronics Co., Ltd
+external/glfw/deps/wayland/pointer-constraints-unstable-v1.xml|yes|4-26|-|MIT (as the protocol file states it)|Copyright (c) 2014 Jonas Ådahl, 2015 Red Hat Inc.
+external/glfw/deps/wayland/relative-pointer-unstable-v1.xml|yes|4-26|-|MIT (as the protocol file states it)|Copyright (c) 2014 Jonas Ådahl, 2015 Red Hat Inc.
+external/glfw/deps/wayland/viewporter.xml|yes|4-25|-|MIT (as the protocol file states it)|Copyright (c) 2013-2016 Collabora, Ltd.
+external/glfw/deps/wayland/wayland.xml|yes|4-29|-|MIT (as the protocol file states it)|Copyright (c) 2008-2011 Kristian Høgsberg, 2010-2011 Intel Corporation, 2012-2013 Collabora, Ltd.
+external/glfw/deps/wayland/xdg-activation-v1.xml|yes|4-26|-|MIT (as the protocol file states it)|Copyright (c) 2020 Aleix Pol Gonzalez, 2020 Carlos Garnacho
+external/glfw/deps/wayland/xdg-decoration-unstable-v1.xml|yes|3-24|-|MIT (as the protocol file states it)|Copyright (c) 2018 Simon Ser
+external/glfw/deps/wayland/xdg-shell.xml|yes|4-30|-|MIT (as the protocol file states it)|Copyright (c) 2008-2013 Kristian Høgsberg and the other holders named in the text

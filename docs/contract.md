@@ -2,7 +2,7 @@
 
 This document defines the interface between an analyzer and the core: how an analyzer is run, and the record stream that it writes and the core reads. The same stream is both the analyzer's standard output and the content of a saved snapshot.
 
-`schema_version` is `0`: experimental, with no compatibility promise. Readers reject every other version. Any change to this document changes the analyzer, the core, the fixtures, and the tests in the same change. The version becomes `1` when compatibility is first promised.
+`schema_version` is `0`: experimental, with no compatibility promise. Readers reject every other version. Any change to this document changes the analyzer, the core, the fixtures, and the tests in the same change. The version becomes `1` when compatibility is first promised. What that means for the snapshots that users keep is in [Snapshots Kept Outside the Repository](#snapshots-kept-outside-the-repository).
 
 ## Process
 
@@ -213,12 +213,22 @@ The same limits apply to an analyzer's output and to a saved snapshot. They are 
 
 The keys of `context`, the form of node IDs, and the positions reported in `loc` and `sites` are each analyzer's own conventions. The core does not depend on them. Those of the Go analyzer are defined in [go-analyzer.md](go-analyzer.md).
 
+## Snapshots Kept Outside the Repository
+
+A snapshot is a derived artifact. Its source of truth is the source code, so a snapshot that a user keeps (a file saved with `yggdra scan --output`, or one written by `yggdra open --output`) is a cache that can be made again. While `schema_version` is `0`, a release of the 0.x series makes this promise, and no more:
+
+- A release reads the snapshots that the same release wrote.
+- A snapshot of `schema_version` `0` that another release wrote may be read, or may be rejected. Version 0 has no compatibility promise, so a release may change a record, a key, or a rule. When it rejects a snapshot, it names the line and the rule, as for any invalid stream.
+- Nothing converts an old snapshot. The remedy is to scan the source again.
+- `analyzer.version` in the header names the release of the analyzer that wrote the snapshot. The release's number is the content of the file `VERSION` at the root of the repository ([development.md](development.md#version)).
+- The version becomes `1` when compatibility is first promised. Comparing the snapshots of two commits needs that promise, so the version becomes `1` before that comparison is built.
+
 ## Example
 
 The Go analyzer's output for a module `example.com/app` with two packages and one type error:
 
 ```jsonl
-{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.1","goarch":"amd64","goos":"linux","module":"example.com/app"}}
+{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.1.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.1","goarch":"amd64","goos":"linux","module":"example.com/app"}}
 {"type":"node","id":"go:example.com/app/handler","kind":"package","name":"handler","dir":"handler"}
 {"type":"node","id":"go:example.com/app/handler#GetUser","kind":"function","name":"GetUser","parent":"go:example.com/app/handler","loc":{"file":"handler/user.go","line":42,"col":6}}
 {"type":"node","id":"go:example.com/app/service","kind":"package","name":"service","dir":"service"}

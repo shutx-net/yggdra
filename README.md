@@ -1,1 +1,63 @@
 # yggdra
+
+yggdra is a local-first, native tool for exploring and auditing the architecture of a Go module. An analyzer records the packages, imports, declarations, and calls of the module with their source sites. A viewer shows them in 2D and in 3D, with the import layer as height. Everything runs on your machine, and nothing is sent anywhere.
+
+The release is 0.x. While the data contract is at `schema_version` 0, a release reads the snapshots that the same release wrote, and no more ([the promise](docs/contract.md#snapshots-kept-outside-the-repository)). No release has been published yet. The documents linked below live in the source repository, not in the tarball.
+
+## What It Needs
+
+- Linux on x86-64, with a CPU of the x86-64-v2 level (SSE4.2 and POPCNT, about 2009 and later) and glibc 2.28 or later. This is the level of RHEL 8 and its rebuilds. No other platform is built or tested.
+- For `open` and `view`, an X11 or Wayland desktop with OpenGL 3.3 and these libraries (GLFW opens them when the window opens):
+  - X11: `libX11.so.6`, and `libGLX.so.0` or `libGL.so.1`.
+  - Wayland: `libwayland-client.so.0`, `libwayland-cursor.so.0`, `libwayland-egl.so.1`, `libxkbcommon.so.0`, and `libEGL.so.1`.
+  - Some more X libraries (Xrandr, Xinerama, Xcursor, Xi) only improve a feature. The full list is in [docs/development.md](docs/development.md#libraries).
+- For `open` and `scan`, a `go` command on `PATH` of Go 1.27 or older. A newer one is refused, with the reason ([docs/go-analyzer.md](docs/go-analyzer.md#the-go-release)). The release was tested with Go 1.27.3; an older Go is expected to work but was not tested. The analyzer downloads nothing, so the dependencies of the module must be in the module cache already: run `go mod download` in the module first.
+
+`view` and `scan` do not need each other. `scan` opens no window, and `view` runs no analyzer.
+
+## Install
+
+1. Unpack the tarball anywhere: `tar xzf yggdra-<version>-linux-x86_64.tar.gz`.
+2. Keep `yggdra` and `go-analyzer` in the same directory. `yggdra` finds the analyzer next to its own file, and never searches `PATH`.
+3. Optionally link `yggdra` into a directory on `PATH`, for example `ln -s "$PWD/yggdra-<version>-linux-x86_64/yggdra" ~/.local/bin/yggdra`. The analyzer is looked for next to the real file, so a symbolic link works.
+4. Check it with `yggdra version`, which prints `yggdra <version>`.
+
+To uninstall, remove the directory and the link.
+
+The tarball holds `yggdra`, `go-analyzer`, this README, `LICENSE` (MIT), `THIRD-PARTY-NOTICES.md`, and the license texts in `licenses/`.
+
+To build a tarball from the source, run `nix develop .#release -c sh tools/release.sh` ([docs/development.md](docs/development.md#release)). It writes `dist/yggdra-<version>-linux-x86_64.tar.gz`.
+
+## Use
+
+```bash
+# Analyze a module and open the viewer
+yggdra open <dir> -- -goos linux -goarch amd64
+
+# Analyze and save a snapshot, with no window
+yggdra scan <dir> --output graph.jsonl -- -goos linux -goarch amd64
+
+# Open a saved snapshot, offline
+yggdra view graph.jsonl
+
+yggdra help
+yggdra version
+```
+
+- `open` runs the analyzer on `<dir>`, which is a Go module or a directory inside one, and shows the package graph. With `--output <file>` it also saves the snapshot.
+- `scan` runs the analyzer and saves the snapshot. It exits 0 also when the snapshot has errors, and its summary line says that the analysis is incomplete.
+- `view` reads and checks a saved snapshot and shows it.
+- Everything after `--` goes to the analyzer unchanged, so `yggdra` knows none of its flags. `-goos linux -goarch amd64` selects the platform that is analyzed, and `-tags a,b` the build tags. `go-analyzer -version` and [docs/go-analyzer.md](docs/go-analyzer.md#command-line) have the rest.
+- `help` prints every flag, such as `--view 2d|3d`, `--select <ID>`, and `--timeout <seconds>`. The statuses and messages are in [docs/core.md](docs/core.md#the-command-line).
+
+In the window, drag with the left button to pan in 2D and to orbit in 3D, with the right button to pan, and use the wheel to zoom. Click selects a box, double-click expands or collapses it, and F2 switches between 2D and 3D. [docs/core.md](docs/core.md#input) has the controls and the panels.
+
+## Documents
+
+- [docs/core.md](docs/core.md): the command line, the viewer, and its input.
+- [docs/contract.md](docs/contract.md): the snapshot format that the analyzer writes and the viewer reads.
+- [docs/go-analyzer.md](docs/go-analyzer.md): what the Go analyzer loads and records.
+- [docs/development.md](docs/development.md): the development environment, the checks, and the release build.
+- [docs/initial-plan.md](docs/initial-plan.md): the design and the record of each phase.
+- [third_party/README.md](third_party/README.md): the vendored code, with its licenses.
+- [LICENSE](LICENSE): MIT. The tarball's `THIRD-PARTY-NOTICES.md` names the licenses of the code that the programs contain.
