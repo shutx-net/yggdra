@@ -102,17 +102,24 @@ func TestRunGoErrors(t *testing.T) {
 // isolated environment of the host platform for the tests of this file.
 func realGoEnv(t *testing.T, goos, goarch string) (goPath, root string, env []string) {
 	t.Helper()
+	root = newModule(t, "module example.com/m\n\ngo 1.27.0\n")
+	goPath, env = realGoEnvIn(t, root, goos, goarch)
+	return goPath, root, env
+}
+
+// realGoEnvIn returns the real go command and the isolated environment of a
+// platform for the module in root, whose go.mod the go command must accept.
+func realGoEnvIn(t *testing.T, root, goos, goarch string) (goPath string, env []string) {
+	t.Helper()
 	goPath, err := lookGo()
 	if err != nil {
 		t.Fatal(err)
 	}
-	root = t.TempDir()
-	writeFile(t, filepath.Join(root, "go.mod"), "module example.com/m\n\ngo 1.27.0\n")
 	gomodcache, gocache, err := userLocations(context.Background(), goPath, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return goPath, root, isolatedEnv(os.Getenv("PATH"), gomodcache, gocache, goos, goarch)
+	return goPath, isolatedEnv(os.Getenv("PATH"), gomodcache, gocache, goos, goarch)
 }
 
 func TestUserLocationsAndIsolatedInfo(t *testing.T) {

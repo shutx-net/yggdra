@@ -24,7 +24,12 @@ for tool in go gofmt odin odinfmt g++; do
 		exit 1
 	fi
 done
-echo "check.sh: $(go version), $(odin version), $(nproc) CPUs"
+# Without it the tests of the analyzer with an older Go release would pass by being skipped.
+if [ -z "${YGGDRA_OLDER_GO:-}" ]; then
+	echo "check.sh: YGGDRA_OLDER_GO is not set; run this inside the dev shell: nix develop -c sh tools/check.sh" >&2
+	exit 1
+fi
+echo "check.sh: $(go version), $(odin version), $(nproc) CPUs, older Go: $("$YGGDRA_OLDER_GO" env GOVERSION)"
 
 # Everything that the checks write besides the three ignored files goes here, and is removed on
 # every way out.

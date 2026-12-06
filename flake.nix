@@ -30,6 +30,9 @@
           buildInputs = [ pkgs.raylib ];
 
           env.GOTOOLCHAIN = "local";
+          # The analyzer's tests also run the analyzer with this go command of an older Go release
+          # (docs/development.md#go-analyzer). It is not on PATH.
+          env.YGGDRA_OLDER_GO = "${pkgs.go_1_26}/bin/go";
         };
 
         # Builds the release tarball with tools/release.sh (docs/development.md#release). It is a shell, not a

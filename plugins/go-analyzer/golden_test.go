@@ -119,14 +119,21 @@ func TestSubdirectory(t *testing.T) {
 // lower bounds and named packages only.
 func TestStandardLibrary(t *testing.T) {
 	goroot, _ := goDirs(t)
+	checkStandardLibrary(t, goroot)
+}
+
+// checkStandardLibrary analyzes goroot/src with the go command on PATH and
+// checks the stream as TestStandardLibrary says. It returns the header.
+func checkStandardLibrary(t *testing.T, goroot string) header {
+	t.Helper()
 	dir := filepath.Join(goroot, "src")
 	got := analyzeDir(t, dir, linuxAMD64)
 	checkSnapshot(t, got, dir)
+	var head header
 	if t.Failed() {
-		return
+		return head
 	}
 
-	var head header
 	if err := json.Unmarshal([]byte(got[:strings.IndexByte(got, '\n')]), &head); err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +189,7 @@ func TestStandardLibrary(t *testing.T) {
 			t.Errorf("%s = %+v, want a declaration of the module", id, n)
 		}
 	}
+	return head
 }
 
 func TestDeterministic(t *testing.T) {
