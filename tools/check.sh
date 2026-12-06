@@ -1,7 +1,7 @@
 #!/bin/sh
 # The full check: every check of docs/development.md that needs neither a display nor anything
-# outside the repository and the Go module proxy. CI runs it, and docs/development.md#full-check
-# lists what it runs.
+# outside the repository and the Go module proxy, and the offline test of install.sh. CI runs it, and
+# docs/development.md#full-check lists what it runs.
 #
 # Usage: sh tools/check.sh                   (from any directory, inside the dev shell)
 #        nix develop -c sh tools/check.sh    (from the repository root, outside the dev shell)
@@ -115,9 +115,9 @@ odin_test() {
 	env "$@" odin test "$package" -vet -strict-style -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$tmp/$(basename "$package")"
 }
 
-# The order is that of docs/development.md: the Go analyzer, Build, Test, Format, Shell Scripts. The
-# Dear ImGui library comes before the Odin build, which links it, and the analyzer comes before the
-# two tests that run it.
+# The order is that of docs/development.md: the Go analyzer, Build, Test, Format, Shell Scripts, then
+# the test of the install script (Release). The Dear ImGui library comes before the Odin build, which
+# links it, and the analyzer comes before the two tests that run it.
 step gofmt gofmt_check
 step go-vet go -C plugins/go-analyzer vet ./...
 step staticcheck staticcheck_check
@@ -135,6 +135,7 @@ step odin-test-core/plugin-analyzer odin_test core/plugin YGGDRA_ANALYZER="$root
 step odin-test-core/yggdra-analyzer odin_test core/yggdra YGGDRA_ANALYZER="$root/bin/go-analyzer"
 step odinfmt odinfmt_check
 step shellcheck shellcheck_check
+step install-test sh tools/install-test.sh
 
 if [ -n "$failed" ]; then
 	echo "check.sh: failed:$failed"
