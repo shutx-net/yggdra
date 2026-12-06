@@ -242,6 +242,64 @@ find . -name '.?*' -prune -o -name '*.sh' -type f -exec shellcheck {} +   # from
 - Every script starts with `#!/bin/sh`, so shellcheck checks it as a POSIX shell script. It runs with its default options, so a finding of any level fails, `info` and `style` too. A finding is fixed in the script or, when it is wrong, silenced with a `# shellcheck disable=<code>` comment that says why.
 - Shell code that is not in a `*.sh` file is not checked: the `run` steps of the workflows. The two scripts of the Nix package, `nix/check-package.sh` and `nix/check-raylib-binding.sh`, are `*.sh` files and are checked.
 
+## User Guide
+
+The user guide, [docs/guide](guide/en/index.md), is for a person who uses yggdra, not one who develops it: the commands, the viewer window, the panels, how to read the results, and common tasks. It is in English and in Japanese, and it describes the behavior of the release in `VERSION`, with every statement checked against the code or a run. Developer facts stay in the documents that [AGENTS.md](../AGENTS.md) lists, and the guide links to a few of them.
+
+- The pages are `docs/guide/en/*.md` and `docs/guide/ja/*.md`, page for page with the same six file names: `index`, `commands`, `viewer`, `panels`, `analysis`, and `workflows`. The screenshots are `docs/guide/images/*.png`, shared by both languages, because the viewer's text is English only.
+- English is the source and Japanese is its translation, line for line. A change to anything a user sees (a command, a flag, a message, an input, a panel, a label, a color) changes both languages of the guide in the same change, and the images when the look changes.
+- In both languages, the labels of the window and the lines that the program prints stay in English, in code spans or fenced blocks, exactly as the program draws or prints them. The fenced blocks are identical in the two languages, so the Japanese explanation of a command goes in the prose around a block, never into the block.
+- Each page is a Markdown file that github.com and GitHub Pages (Jekyll with kramdown) both render, so the pages follow these rules, which differ from what either renderer alone would need:
+  - A link from a page to a page or an image is relative (`viewer.md`, `../images/overview-2d.png`) and never carries a `#fragment`: github.com and kramdown make different anchors from a Japanese heading, so a fragment would work in one and not in the other. Every other link is absolute, such as `https://github.com/shutx-net/yggdra/blob/main/README.md#install`. The pages refer to a section of a guide page by its name, without a link.
+  - No `{{` or `{%` anywhere, code included, because Liquid would process it on Pages.
+  - No raw HTML: a placeholder such as `<dir>` or `<ID>` appears only in a code span or a fenced block, because outside them it is read as an HTML tag and disappears.
+  - `--` appears only in code, because kramdown turns it into a dash, in Japanese text too. A table's delimiter row, such as `| --- | --- |`, is the one exception.
+  - A heading, the first item of a list, the first row of a table, and an opening fence each follow a blank line, and a closing fence is followed by one, because the two renderers disagree about what interrupts a paragraph.
+  - A fenced block starts and ends at column 0 and never sits inside a list item, because the two renderers nest an indented fence differently. A list of steps puts its commands in a block after the list.
+  - No reference-style link (`[x]: url`).
+  - The guide's rules that no script checks: no `|` inside a table cell, fenced blocks only as `bash` or `text` and with no comment in them, no `**` bold next to full-width punctuation (GitHub can fail to render it), and the Japanese is natural, polite (です・ます) Japanese for users.
+
+### The Guide Check
+
+```bash
+sh tools/guide-check.sh                    # the guide of this repository
+sh tools/guide-check.sh <guide directory>  # a copy of it, with this repository's files for the links into it
+```
+
+- It needs only POSIX `sh` and POSIX utilities, with no Nix tool, no git, and no network. Its awk is POSIX awk only, so that it runs with gawk, mawk (Ubuntu's `awk`), and busybox, and under dash. It writes only to a temporary directory that it removes. `tools/check.sh` runs it as the step `guide-check`, so [CI](#ci) does too.
+- It reports every problem, as `guide-check.sh: <file>[:<line>]: rule <id>: <problem>`, with `<file>` relative to the guide directory, and ends with `guide-check.sh: ok` and status 0, or `guide-check.sh: <n> problem(s)` and status 1. The rules, by `<id>`:
+  - 1: `en/` and `ja/` hold the same `*.md` names, and neither has a subdirectory.
+  - 2 to 5, for each pair of pages: the sequences of heading levels (2), the fenced blocks, info strings included, byte for byte (3), the image targets (4), and the multiset of link targets outside code (5) are equal, once `../en/` and `../ja/` count as one. Only the first difference of rules 2 to 4 is reported.
+  - 6: each page links to its counterpart, `../ja/<name>` from English and `../en/<name>` from Japanese. The guide puts the link on the third line.
+  - 7, for every `*.md` file under the guide directory: (a) a relative target has no fragment, is not absolute, and resolves to an existing file inside the guide directory; (b) a link to `https://github.com/shutx-net/yggdra/blob/main/<path>` or `.../tree/main/<path>` names an existing path of the repository, and a fragment on a `.md` file is the GitHub anchor of one of its headings outside fenced blocks (letters in lowercase, spaces turned into `-`, punctuation removed, a repeated one with `-1`, `-2`, and so on); any other `http` or `https` link is not checked; (d) no `{{` or `{%`; (e) outside code, no `<` before a letter, `/`, or `!`, and no `--` apart from a table's delimiter row; (f) the blank lines around a heading, a list, a table, and a fence; (g) no reference-style link; (h) no indented fence.
+  - 8: every file of `images/` is a `.png` that some page references. A missing image is rule 7a.
+- The repository root, which the links into the repository are checked against, is the one of the script, so a copy of the guide can be checked, and broken on purpose, without touching the repository. It does not check a spelling, an external URL, or that the Japanese says what the English says: read the two pages side by side.
+
+### Publishing the Guide
+
+The guide is published at https://shutx-net.github.io/yggdra/, with the English pages at `/yggdra/en/` and the Japanese ones at `/yggdra/ja/`, by [The Pages Workflow](#the-pages-workflow). Pages is enabled with the source `GitHub Actions`: the project owner ran the first command below on 2026-12-07, which returned the `html_url` above and `build_type` `workflow`. The commands are those of a repository that needs the setting again:
+
+```bash
+gh api -X POST repos/shutx-net/yggdra/pages -f build_type=workflow   # creates the site
+gh api -X PUT repos/shutx-net/yggdra/pages -f build_type=workflow    # when a site exists
+gh workflow run pages.yml --ref main                                 # the first deployment, or a new one
+gh api repos/shutx-net/yggdra/pages                                  # checks it
+```
+
+- The first push to `main` that contains `pages.yml` deploys at once. Without the setting, the deploy job fails, and `gh workflow run pages.yml --ref main` deploys after it is made. When the `github-pages` environment refuses the deployment, allow `main` in the environment's settings.
+- The guide cannot be built locally without tools that this repository does not add (Ruby and the `github-pages` gems), so the `pages` run of a pull request is the build check. Its artifact can be downloaded with `gh run download <run id> -n github-pages` and unpacked with `tar -xf artifact.tar` to read the HTML.
+- The Primer layout sets `<html lang="en-US">` on every page, the Japanese ones too, because it reads only the site's `lang`. Fixing it needs a custom layout, which is left out.
+
+### Images
+
+```bash
+sh tools/guide-images.sh   # from any directory; needs bin/yggdra (Build) and an X11 or Wayland desktop
+```
+
+- It runs the scripted runs `tour` on `fixtures/snapshots/golden/basic.jsonl` and `calls` on `fixtures/snapshots/golden/calls.jsonl`, and copies seven of their frames to `docs/guide/images`: `overview-2d.png`, `overview-3d.png`, `selected-3d.png`, `details-sites.png`, and `snapshot-tab.png` from the frames `60-overview-2d`, `61-overview-3d`, `63-subject-3d`, `65-details-entry-open`, and `66-snapshot-tab` of `tour`; `calls-declaration.png` and `aggregated-sites.png` from the frames `74-subject` and `79-aggregated-sites` of `calls`. It writes nothing else in the repository, and leaves other files in `docs/guide/images` alone.
+- It opens a window for a few seconds, so neither `tools/check.sh` nor CI runs it. The text of the guide describes what the pictures show.
+- The bytes of a frame depend on the GPU and the driver. Run it again only when the look of the viewer changes, read every image before committing it, and change the text that the pictures bear on in the same change. The images are documentation: commit them.
+
 ## Full Check
 
 ```bash
@@ -251,7 +309,7 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 
 `tools/check.sh` runs every check of this document that needs neither a display nor anything outside the repository and the Go module proxy, and exits with status 1 when any of them fails. It is the one list of what the full check runs, and [CI](#ci) runs it for every pull request and every push to `main`. The sections above give each command for running it alone.
 
-- It runs these steps in this order: `gofmt`, `go-vet`, `staticcheck`, `go-test`, and `go-mod-tidy` (`gofmt -l`, `go vet`, `staticcheck`, `go test -count=1`, and `go mod tidy -diff` of the [Go analyzer](#go-analyzer)); `build-imgui`, `go-build`, and `odin-build` (the commands of [Build](#build) in their order); `test-list` (below); `odin-test-<package>`, with the package's path, for each of the eight packages of [Test](#test); `odin-test-core/plugin-analyzer` and `odin-test-core/yggdra-analyzer` (the two `YGGDRA_ANALYZER` runs, with the `bin/go-analyzer` that `go-build` wrote); `odinfmt` (the loop of [Format](#format)); `shellcheck` (the command of [Shell Scripts](#shell-scripts)); and `install-test` (`sh tools/install-test.sh`, [The Install Script](#the-install-script)).
+- It runs these steps in this order: `gofmt`, `go-vet`, `staticcheck`, `go-test`, and `go-mod-tidy` (`gofmt -l`, `go vet`, `staticcheck`, `go test -count=1`, and `go mod tidy -diff` of the [Go analyzer](#go-analyzer)); `build-imgui`, `go-build`, and `odin-build` (the commands of [Build](#build) in their order); `test-list` (below); `odin-test-<package>`, with the package's path, for each of the eight packages of [Test](#test); `odin-test-core/plugin-analyzer` and `odin-test-core/yggdra-analyzer` (the two `YGGDRA_ANALYZER` runs, with the `bin/go-analyzer` that `go-build` wrote); `odinfmt` (the loop of [Format](#format)); `shellcheck` (the command of [Shell Scripts](#shell-scripts)); `guide-check` (`sh tools/guide-check.sh`, [User Guide](#user-guide)); and `install-test` (`sh tools/install-test.sh`, [The Install Script](#the-install-script)).
 - Three problems that the commands above only print fail the check: a file that `gofmt -l` lists, a file that the format loop lists, and a leak or a bad free in an Odin test. The script passes `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` to every `odin test`. It also passes `-out:` with a temporary directory, so a failed test run leaves no executable in the tree.
 - `test-list` fails when a directory under `core/` or `tools/` holds a `_test.odin` file and is not in the script's list of packages, because the tests of such a package would never run. A package that gets tests is added to the script and to [Test](#test) in the same change. For the same reason, `shellcheck` fails when it finds no script.
 - It keeps going after a failure. For each step it prints `check.sh: == <step>`, then `check.sh: ok <step> (<n>s)` or `check.sh: FAILED <step> (<n>s)`. The last line is `check.sh: all checks passed`, or `check.sh: failed:` followed by every failed step. A step that needs a failed one fails too, like the tests after a failed build.
@@ -259,12 +317,12 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 - It writes what Build writes (`bin/go-analyzer`, `bin/yggdra`, and the Dear ImGui library, which `.gitignore` ignores) and everything else to a temporary directory that it removes. It needs no git, so it runs in a copy made by `git archive` too.
 - It uses the network only as [Go Analyzer](#go-analyzer) says: the module proxy, for the analyzer's dependencies and for `go-cmp`, which `go mod tidy -diff` needs.
 - It takes about a minute when the dev shell is already in the Nix store, and the Dear ImGui build is about half of that.
-- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; the [release](#release) build, which needs the release shell and takes its own time; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); the second one is not part of the script, but [CI](#the-check-workflow) runs it as a second step; a lint of the shell code that is not in a `*.sh` file ([Shell Scripts](#shell-scripts)); or any check of the links in the Markdown files.
+- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; the [release](#release) build, which needs the release shell and takes its own time; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); the second one is not part of the script, but [CI](#the-check-workflow) runs it as a second step; a lint of the shell code that is not in a `*.sh` file ([Shell Scripts](#shell-scripts)); the screenshots of the user guide ([Images](#images)), which need a display; or any check of the Markdown files other than the user guide, whose pages, links, and images `guide-check` checks ([The Check](#the-guide-check)).
 - A change to a command above that the script also runs changes the script in the same change, and a change to the script changes this section.
 
 ### CI
 
-Two workflows run on GitHub Actions for every pull request and every push to `main`. [.github/workflows/check.yml](../.github/workflows/check.yml) (`check`) runs the full check and then the flake checks. [.github/workflows/tarball.yml](../.github/workflows/tarball.yml) (`tarball`) builds the release tarball and checks it on a distribution without Nix ([The Tarball Workflow](#the-tarball-workflow)). They are the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
+Three workflows run on GitHub Actions. [.github/workflows/check.yml](../.github/workflows/check.yml) (`check`) runs the full check and then the flake checks. [.github/workflows/tarball.yml](../.github/workflows/tarball.yml) (`tarball`) builds the release tarball and checks it on a distribution without Nix ([The Tarball Workflow](#the-tarball-workflow)). These two run for every pull request and every push to `main`. [.github/workflows/pages.yml](../.github/workflows/pages.yml) (`pages`) builds the user guide for a pull request or a push that changes it, and deploys it from `main` ([The Pages Workflow](#the-pages-workflow)). They are the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
 
 #### The Check Workflow
 
@@ -277,8 +335,8 @@ On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-ac
 - Each action is pinned to the full SHA of the commit of a release tag, with the tag in a comment. To move to another release, `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` gives the tag's object. When its type is `tag`, `gh api repos/<owner>/<repo>/git/tags/<sha>` gives the commit. Change the SHA and the comment together.
 - `cachix/install-nix-action` installs the Nix version that it pins (2.36.0 for v32.1.0), which can differ from the Nix of a local machine.
 - The second step builds the Nix package and runs its checks (`raylib-binding` and `package`, [Nix Package](#nix-package)) from the runner's empty store, so a stale `vendorHash` fails there. It builds the package from source (Dear ImGui and the analyzer; Odin, Go, and raylib come from cache.nixos.org), within the job's 30-minute timeout, which is unchanged. The step has not run on a runner yet, so its time is not known; the first pull request that carries it shows it. It does not check `nix fmt`.
-- Apart from the flake checks, `check.yml` runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either, apart from the release build and the check of the tarball, which `tarball.yml` runs. No workflow runs `nix fmt` or any check of the links in the Markdown files. Run them by hand when they apply.
-- Both workflows use the same pins of `actions/checkout` and `cachix/install-nix-action`, and the same permissions, concurrency rule, and Nix options. Change the pins of the two files together.
+- Apart from the flake checks, `check.yml` runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either, apart from the release build and the check of the tarball, which `tarball.yml` runs. No workflow runs `nix fmt` or any check of a Markdown file other than the user guide, which the `guide-check` step of the full check covers. Run them by hand when they apply.
+- All three workflows use the same pin of `actions/checkout`; `check.yml` and `tarball.yml` also use the same pin of `cachix/install-nix-action`, and the same permissions, concurrency rule, and Nix options. Change the shared pins of the files together.
 
 #### The Tarball Workflow
 
@@ -303,6 +361,17 @@ What it covers, and what it does not:
 - The window is X11 through Xvfb, drawn by Mesa's software renderer (`llvmpipe`, OpenGL 4.5). Wayland and a GPU driver are not covered: the container has no Wayland libraries, and the checks of the screenshots say only that they exist and are not empty, not that they are right.
 - It runs on the x86-64 hardware of the runner, so it shows that the tarball runs there, not that it runs on an x86-64-v2 CPU that lacks AVX. [Checks of the Programs](#checks-of-the-programs) covers the floor.
 - The docker run needs Docker, which the runner has and this development machine does not. The same steps ran on this machine on 2026-12-06 in the unpacked layer of the pinned image, with `bwrap` as uid 0 of a user namespace and with `/src` and `/opt/go` mounted the same way: `dnf` installed the packages, and `tools/release-check.sh` passed. That is a rehearsal of the container script, not a run of the workflow.
+
+#### The Pages Workflow
+
+`pages.yml` builds the user guide ([User Guide](#user-guide)) as a site and deploys it. It runs for a `pull_request` and for a `push` to `main` only when the change touches `docs/guide/**`, `tools/guide-check.sh`, or the workflow itself (the `paths` filter), and for a `workflow_dispatch`. Its token can only read the repository, and the checkout keeps no credentials.
+
+- The `build` job (`ubuntu-24.04`, 10 minutes) runs `sh tools/guide-check.sh` with the runner's dash and mawk, builds `docs/guide` with `actions/jekyll-build-pages`, which runs GitHub's Pages Jekyll in a Docker container, and uploads the result with `actions/upload-pages-artifact` on every run, with a retention of 1 day. On a pull request the artifact lets the rendered site be read before the merge; nothing is deployed.
+- The `deploy` job needs `build` and runs only for a push to `main` or a manual run on `main` (`github.event_name != 'pull_request' && github.ref == 'refs/heads/main'`). It is the only job with `pages: write` and `id-token: write`, and it deploys to the `github-pages` environment with `actions/deploy-pages`. A pull request, a fork's too, can never deploy.
+- There is no `actions/configure-pages`: it fails while Pages is not enabled, and the site gets its address from `url` and `baseurl` in `docs/guide/_config.yml`, which also keep the stylesheet links right in a pull-request build. The same file sets `github.source.path` to `docs/guide`, because the theme's "Improve this page" link is made from the Pages source, which is the repository root.
+- The concurrency group is the workflow and the pull request number, or the ref, and only a pull request's run is cancelled by a newer one, so a deployment on `main` is never cancelled halfway.
+- The pins are as in [the check workflow](#the-check-workflow): `actions/checkout` (v7.0.1, the pin of the other two workflows), `actions/jekyll-build-pages` (v1.0.13), `actions/upload-pages-artifact` (v5.0.0), and `actions/deploy-pages` (v5.0.1). The Docker image of `jekyll-build-pages` is named by its tag in the action (`ghcr.io/actions/jekyll-build-pages:v1.0.13`), not by a digest.
+- Unlike the other two workflows, this one needs a repository setting: Pages with the source `GitHub Actions` ([Publishing the Guide](#publishing-the-guide)). The workflow has not run on a runner yet, so its time is not known.
 
 ## Release
 
