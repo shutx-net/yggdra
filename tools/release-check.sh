@@ -7,7 +7,9 @@
 # It needs a Go of the same release as the flake's (the golden snapshot records it), Xvfb with Mesa's
 # software OpenGL, and the X11 libraries that the README names. It needs no Nix, no git, and no network.
 # It runs the programs of the tarball, so run it only on a tarball that you built. It finds the repository
-# from its own path, reads VERSION, and writes only a temporary directory that it removes on every way out.
+# from its own path and reads VERSION. Its own files are in a temporary directory that it removes on every
+# way out. Xvfb makes /tmp/.X99-lock and /tmp/.X11-unix/X99, which it removes when it stops cleanly, and
+# the programs that it runs write their caches under $HOME (the Go build cache, Mesa's shader cache).
 #
 # It keeps going after a failed step, so that one run shows every problem, and exits 1 when any step
 # failed. A step that needs a failed one fails too. For each step it prints `release-check.sh: == <step>`,
@@ -71,7 +73,7 @@ step() {
 # Name what is missing, instead of failing every step with "command not found".
 tools() {
 	missing=
-	for tool in tar gzip go Xvfb timeout cmp ldd sed grep mktemp sleep kill find sort cat wc tr env date basename dirname chmod; do
+	for tool in tar gzip go Xvfb timeout cmp ldd sed grep mktemp sleep kill find sort cat wc tr date basename dirname chmod; do
 		command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 	done
 	if [ -n "$missing" ]; then
@@ -228,7 +230,10 @@ windowed() {
 		say "there is no X server"
 		return 1
 	fi
-	env -u WAYLAND_DISPLAY DISPLAY="$display" XDG_SESSION_TYPE=x11 timeout 180 "$dir/yggdra" "$@" >"$tmp/$name.log" 2>&1
+	(
+		unset WAYLAND_DISPLAY
+		DISPLAY="$display" XDG_SESSION_TYPE=x11 timeout 180 "$dir/yggdra" "$@"
+	) >"$tmp/$name.log" 2>&1
 	code=$?
 	say "$name: exit $code, $(wc -l <"$tmp/$name.log") lines of log"
 	problems=0

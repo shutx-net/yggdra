@@ -1,4 +1,4 @@
-{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.0.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.1","goarch":"amd64","goos":"linux","module":"example.com/app"}}
+{"type":"header","schema_version":0,"analyzer":{"name":"go","version":"0.1.0"},"context":{"build_tags":[],"cgo_enabled":false,"downloads":false,"go_version":"go1.27.1","goarch":"amd64","goos":"linux","module":"example.com/app"}}
 {"type":"node","id":"go:example.com/app/handler","kind":"package","name":"handler","dir":"handler"}
 {"type":"node","id":"go:example.com/app/handler#GetUser","kind":"function","name":"GetUser","parent":"go:example.com/app/handler","loc":{"file":"handler/user.go","line":42,"col":6}}
 {"type":"node","id":"go:example.com/app/service","kind":"package","name":"service","dir":"service"}

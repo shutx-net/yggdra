@@ -83,11 +83,15 @@ check_yggdra() {
 		fail "$file: it needs GLIBC_$newest, newer than the floor GLIBC_$glibc_floor: $(grep "GLIBC_$newest" "$tmp/symbols.out" | sed 's/.* //' | head -n 3 | tr '\n' ' ')"
 	fi
 
-	# yggdra is built for x86-64-v2. A vector register of AVX (%ymm) or AVX-512 (%zmm) shows that
-	# something was compiled for a newer CPU.
-	objdump -d "$file" >"$tmp/disassembly.out"
-	if grep -m 1 -E '%[yz]mm' "$tmp/disassembly.out" >"$tmp/vector.out"; then
-		fail "$file: the code uses an AVX register, which x86-64-v2 CPUs lack: $(sed 's/^ *//' "$tmp/vector.out")"
+	# yggdra is built for x86-64-v2, which has no AVX. Every VEX or EVEX instruction (AVX, AVX2, FMA, AVX-512,
+	# also the scalar ones such as vfmadd213ss or vdivsd, which use only %xmm registers) has a mnemonic that
+	# starts with 'v'. The only other x86-64 mnemonics that start with 'v' are verr and verw (which are not
+	# VEX), and the virtualization instructions vm*, which no user program holds. In the listing, a
+	# tab follows the address, and the mnemonic is the first word after it.
+	objdump -d --no-show-raw-insn "$file" >"$tmp/disassembly.out"
+	if awk -F'\t' 'NF >= 2 { split($2, word, " "); if (word[1] ~ /^v/ && word[1] !~ /^ver[rw]$/) { if (!n) first = $0; n++ } }
+		END { if (n) printf "%d instructions, the first is%s\n", n, first; exit !n }' "$tmp/disassembly.out" >"$tmp/vex.out"; then
+		fail "$file: the code has VEX instructions (AVX), which x86-64-v2 CPUs lack: $(sed 's/[[:space:]]\{1,\}/ /g' "$tmp/vex.out")"
 	fi
 }
 
@@ -95,7 +99,10 @@ check_yggdra() {
 # Go release that built it.
 check_analyzer() {
 	file=$1
-	expected="go-analyzer $(tr -d '\n' <"$version_file") (built with $(go env GOVERSION))"
+	# The first field of GOVERSION is the release. The rest can be " X:<experiments>" of the caller's
+	# GOEXPERIMENT, which the build clears, and the golden snapshot records the release only.
+	# tools/release-check.sh compares the same field.
+	expected="go-analyzer $(tr -d '\n' <"$version_file") (built with $(go env GOVERSION | sed 's/ .*//'))"
 
 	if readelf -l "$file" | grep -E '^ *INTERP' >/dev/null; then
 		fail "$file: it has a program interpreter, so it is not statically linked"
@@ -296,19 +303,23 @@ check_raylib_built
 
 # Odin writes the objects of every package, and zig links them.
 mkdir "$tmp/obj"
+# step runs a function in the condition of an `if`, where `set -e` does nothing, so every command of a step
+# function that can fail ends it with `|| exit 1` (the functions are subshells).
 odin_build() (
-	cd "$src"
-	odin build core/yggdra -build-mode:obj -out:"$tmp/obj/yggdra.o" -vet -strict-style -microarch:x86-64-v2
+	cd "$src" || exit 1
+	odin build core/yggdra -build-mode:obj -out:"$tmp/obj/yggdra.o" -vet -strict-style -microarch:x86-64-v2 || exit 1
 )
 step odin odin_build
 stage=$tmp/stage/$name
 mkdir -p "$stage"
 step link "$w/cc" -o "$stage/yggdra" "$tmp"/obj/*.o "$src/third_party/odin-imgui/imgui_linux_x64.a" "$raylib/src/libraylib.a" -lm -ldl -lpthread -lrt
 
-# The analyzer is a static program: cgo is off, and the paths and the VCS state are not recorded.
+# The analyzer is a static program: cgo is off, and the paths and the VCS state are not recorded. Every
+# variable of the caller's Go environment that changes the binary is set here: GOAMD64=v1 is Go's default
+# and is within the x86-64-v2 floor, GOFLAGS and GOEXPERIMENT are empty.
 go_build() (
-	cd "$src/plugins/go-analyzer"
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -o "$stage/go-analyzer" .
+	cd "$src/plugins/go-analyzer" || exit 1
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOFLAGS='' GOEXPERIMENT='' go build -trimpath -buildvcs=false -o "$stage/go-analyzer" . || exit 1
 )
 step go go_build
 
@@ -357,6 +368,47 @@ for f in imstb_rectpack.h imstb_textedit.h imstb_truetype.h; do
 	echo
 done >"$stage/licenses/dear-imgui-stb.txt"
 
+# Dear ImGui embeds two fonts as compressed data, each under the notice that imgui_draw.cpp states in the
+# comment of its section: the lines between the two rules that follow the section's header, which a rule
+# precedes (the index at the top of the file has no rule before its lines). Both blobs are
+# in yggdra (nm shows proggy_clean_ttf_compressed_data and proggy_forever_minimal_ttf_compressed_data).
+# font_notice <imgui_draw.cpp> <file name of the font>: fails when the section or its notice is not there.
+font_notice() {
+	awk -v section="$2" '
+		{ after_rule = rule; rule = ($0 ~ /^\/\/-+$/) }
+		state == 0 && after_rule && index($0, "[SECTION] Default font data (" section ")") { state = 1; next }
+		state == 1 && rule { state = 2; next }
+		state == 2 && rule { exit }
+		state == 2 { print; found = 1 }
+		END { exit !found }' "$1"
+}
+for font in ProggyClean.ttf ProggyForever-Regular-minimal.ttf; do
+	printf '==== %s, in the comment of its section in third_party/imgui/imgui_draw.cpp ====\n' "$font"
+	font_notice "$src/third_party/imgui/imgui_draw.cpp" "$font" || die "third_party/imgui/imgui_draw.cpp has no notice in the section of the font $font; read the file and change the notices of tools/release.sh"
+	echo
+done >"$stage/licenses/dear-imgui-fonts.txt"
+need_text "$stage/licenses/dear-imgui-fonts.txt" "// MIT License / Copyright (c) 2004, 2005 Tristan Grimmer"
+need_text "$stage/licenses/dear-imgui-fonts.txt" "// MIT license / Copyright (c) 2026 Disco Hello, Copyright (c) 2019,2023 Tristan Grimmer"
+need_text "$stage/licenses/dear-imgui-fonts.txt" "https://github.com/bluescan/proggyfonts"
+need_text "$stage/licenses/dear-imgui-fonts.txt" "https://github.com/ocornut/proggyforever"
+
+# Odin's core:unicode is linked (nm shows its tables). generated.odin says that the tables come from
+# UnicodeData.txt and PropList.txt of the Unicode Character Database, and holds the UNICODE LICENSE V3 in its
+# header comment: from the line of its title to the last sentence, with the tab of the comment removed.
+# tables.odin (of which only char_properties is linked), fold.odin, and the other files of core:unicode
+# carry no notice.
+unicode_src=$YGGDRA_ODIN_SRC/core/unicode/generated.odin
+[ -f "$unicode_src" ] || die "$unicode_src does not exist; the notices name it"
+need_text "$unicode_src" "generated from UnicodeData.txt and PropList.txt"
+awk '/^[[:space:]]*UNICODE LICENSE V3[[:space:]]*$/ { on = 1 }
+	on { sub(/^\t/, ""); print }
+	on && /authorization of the copyright holder\.$/ { done = 1; exit }
+	END { exit !done }' "$unicode_src" >"$stage/licenses/unicode.txt" || die "$unicode_src no longer holds the text of the UNICODE LICENSE V3, from its title to 'authorization of the copyright holder.'; read the file and change the notices of tools/release.sh"
+need_text "$stage/licenses/unicode.txt" "Permission is hereby granted, free of charge, to any person obtaining a"
+need_text "$stage/licenses/unicode.txt" "IN NO EVENT SHALL THE COPYRIGHT HOLDER"
+unicode_copyright=$(sed -n 's/^.*\(Copyright © [0-9-]* Unicode, Inc\.\).*$/\1/p' "$stage/licenses/unicode.txt" | head -n 1)
+[ -n "$unicode_copyright" ] || die "licenses/unicode.txt has no 'Copyright © <years> Unicode, Inc.' line; read $unicode_src and change the notices of tools/release.sh"
+
 # raylib's third-party files that this build compiles, each under a heading.
 while IFS='|' read -r path built lines version license _; do
 	[ "$built" = yes ] && [ "$lines" != - ] || continue
@@ -403,7 +455,9 @@ done <"$tmp/go-modules.out"
 odin_path=$(readlink -f "$(command -v odin)")
 odin_version=$(echo "$odin_path" | sed -n 's|.*/[0-9a-z]*-odin-\(dev-[^/]*\)/.*|\1|p')
 [ -n "$odin_version" ] || odin_version=$(odin version | sed 's/^odin version //')
-go_version=$(go env GOVERSION)
+go_version=$(go env GOVERSION | sed 's/ .*//')
+yggdra_needed=$(readelf -d "$stage/yggdra" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+[ -n "$yggdra_needed" ] || die "readelf lists no NEEDED entry of yggdra"
 zig_version=$("$zig" version)
 
 {
@@ -420,17 +474,19 @@ The program is written in Odin and linked statically with raylib, GLFW, and Dear
 | --- | --- | --- | --- | --- |
 EOF
 	printf '| Odin: the base, core, and vendor:raylib packages that yggdra imports | %s | zlib-style license, Copyright (c) 2016-2025 Ginger Bill | https://github.com/odin-lang/Odin | licenses/odin.txt |\n' "$odin_version"
+	printf '| Odin'"'"'s core:unicode: its tables of character classes (used by is_letter, is_upper, is_number, is_print, and the others), which Odin generated from UnicodeData.txt and PropList.txt of the Unicode Character Database | the files that core/unicode/generated.odin of Odin %s names | UNICODE LICENSE V3, %s | https://www.unicode.org/license.txt, in core/unicode/generated.odin of Odin | licenses/unicode.txt |\n' "$odin_version" "$unicode_copyright"
 	printf '| raylib | %s | zlib/libpng-style license, Copyright (c) 2013-2026 Ramon Santamaria | https://github.com/raysan5/raylib | licenses/raylib.txt |\n' "$raylib_version"
 	printf '| GLFW, as bundled in raylib | %s | zlib/libpng-style license | https://github.com/glfw/glfw, in src/external/glfw of raylib | licenses/glfw.txt |\n' "$glfw_version"
 	printf '| The third-party files of raylib that are compiled into yggdra (see the next table) | as listed | as listed | src/external of raylib | licenses/raylib-external.txt |\n'
 	printf '| Dear ImGui | %s (tag v1.93.0-docking) | MIT License, Copyright (c) 2014-2026 Omar Cornut | https://github.com/ocornut/imgui | licenses/dear-imgui.txt |\n' "$imgui_version"
 	printf '| The stb_rect_pack, stb_textedit, and stb_truetype files of Dear ImGui (imstb_*.h) | as in the files | MIT or public domain (Unlicense), Copyright (c) 2017 Sean Barrett | https://github.com/ocornut/imgui | licenses/dear-imgui-stb.txt |\n'
+	printf '| The fonts ProggyClean (ProggyClean.ttf) and ProggyForever (ProggyForever-Regular-minimal.ttf), embedded as compressed data in imgui_draw.cpp of Dear ImGui. The notices in that file name the license and the copyright, and hold no permission text: the MIT permission text of licenses/dear-imgui.txt is the one that applies | as in the file | ProggyClean: MIT License, Copyright (c) 2004, 2005 Tristan Grimmer. ProggyForever: MIT license, Copyright (c) 2026 Disco Hello, Copyright (c) 2019,2023 Tristan Grimmer | https://github.com/bluescan/proggyfonts and https://github.com/ocornut/proggyforever | licenses/dear-imgui-fonts.txt |\n'
 	printf '| odin-imgui: the Odin bindings and the dcimgui wrapper of Dear ImGui | commit bbb0a7c6ed72dc80444eee6ce05238b55937dd53 | MIT License, Copyright (c) 2024 Trevin Sorenson | https://gitlab.com/L-4/odin-imgui | licenses/odin-imgui.txt |\n'
 	printf '| compiler-rt of Zig, which links the program: integer and floating-point helper functions | %s | MIT License (Expat), Copyright (c) Zig contributors | https://codeberg.org/ziglang/zig | licenses/zig.txt |\n' "$zig_version"
 	printf '| The glibc start files (crt1.o) and the static parts of libc (libc_nonshared.a: __libc_csu_init, __libc_csu_fini, and stat) that the link pulls in, built by Zig from its copy of the glibc sources | glibc sources of Zig %s | GNU Lesser General Public License, version 2.1 or later. Every one of these files but init.c (one constant, _IO_stdin_used) adds an unlimited permission to link its compiled version into programs, which the headers in licenses/glibc-start-files.txt state | https://codeberg.org/ziglang/zig (lib/libc/glibc) and https://sourceware.org/glibc/ | licenses/glibc-lgpl-2.1.txt and licenses/glibc-start-files.txt |\n' "$zig_version"
+	printf '\n'
+	printf 'The program needs these libraries of the system when it starts (the NEEDED entries of yggdra, as readelf -d lists them): %s. At run time GLFW loads the system'"'"'s X11, Wayland, and OpenGL libraries. They are not part of this archive.\n' "$yggdra_needed"
 	cat <<'EOF'
-
-The program loads libc, libm, libdl, libpthread, and librt of the system, and at run time GLFW loads the system's X11, Wayland, and OpenGL libraries. They are not part of this archive.
 
 The audio module of raylib is not built, so miniaudio and the audio decoders of raylib are not in the program.
 
