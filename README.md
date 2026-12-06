@@ -6,7 +6,7 @@ The release is 0.x. While the data contract is at `schema_version` 0, a release 
 
 ## What It Needs
 
-- Linux on x86-64, with a CPU of the x86-64-v2 level (SSE4.2 and POPCNT, about 2009 and later) and glibc 2.28 or later. This is the level of RHEL 8 and its rebuilds. No other platform is built or tested.
+- Linux on x86-64, with a CPU of the x86-64-v2 level (SSE4.2 and POPCNT, about 2009 and later) and glibc 2.28 or later. This is the level of RHEL 8 and its rebuilds. No other platform is built or tested. This and the library list below are those of the release tarball. The [Nix package](#with-nix) brings its own libraries and its own Go from nixpkgs, and needs only Nix and, for `open` and `view`, GL drivers.
 - For `open` and `view`, an X11 or Wayland desktop with OpenGL 3.3 and these libraries (GLFW opens them when the window opens):
   - X11: `libX11.so.6`, and `libGLX.so.0` or `libGL.so.1`.
   - Wayland: `libwayland-client.so.0`, `libwayland-cursor.so.0`, `libwayland-egl.so.1`, `libxkbcommon.so.0`, and `libEGL.so.1`.
@@ -16,6 +16,25 @@ The release is 0.x. While the data contract is at `schema_version` 0, a release 
 `view` and `scan` do not need each other. `scan` opens no window, and `view` runs no analyzer.
 
 ## Install
+
+### With Nix
+
+On Nix and NixOS, run or install yggdra from the repository's flake. The release tarball and `install.sh` below do not run on NixOS, which has no `/lib64/ld-linux-x86-64.so.2`, so this is the way there.
+
+```bash
+nix run github:shutx-net/yggdra -- version
+nix run github:shutx-net/yggdra -- open <dir> -- -goos linux -goarch amd64
+nix profile add github:shutx-net/yggdra    # installs `yggdra` for the current user; older Nix calls it `nix profile install`, a deprecated alias in Nix 2.35
+```
+
+- Nix builds the package from source on first use, from the flake's pinned nixpkgs, so the first run takes a while. The package exists from the commit that added it on: the tag `v0.1.0` has none, so name a commit or use `main`.
+- The program is wrapped so that the pinned Go 1.27 is added at the end of `PATH`. `open` and `scan` use your own `go` when you have one (a Go newer than 1.27 is still refused), and the pinned Go when you have none.
+- On NixOS, the GL drivers for `open` and `view` come from `hardware.graphics.enable = true`. They are loaded with the flake's glibc and C++ runtime, so a NixOS whose nixpkgs is much newer than the flake's may fail to load them; only a NixOS of the same nixpkgs generation was tested. On another distribution with Nix, `scan` needs no GL and is expected to work, but `open` and `view` need GL drivers that Nix programs do not find; neither was tested there.
+- `nix run` and `nix profile` need the `nix-command` and `flakes` features; without them in your Nix configuration, add `--extra-experimental-features 'nix-command flakes'`.
+- Only `x86_64-linux` is built and run. The flake also defines the package for `aarch64-linux`, which is not built.
+- What the package holds, and how it is built and checked: [docs/development.md](docs/development.md#nix-package).
+
+### With the Release Tarball
 
 The install script downloads a release, checks its SHA-256, and installs it for the current user. It needs `curl` (only to download), `tar`, `gzip`, `sha256sum`, `mktemp`, and `readlink`, and no root. Pipe it from the `main` branch into `sh`:
 
@@ -35,7 +54,7 @@ sh install.sh --file yggdra-<version>-linux-x86_64.tar.gz   # a tarball that you
 sh install.sh --uninstall
 ```
 
-It unpacks the release into `~/.local/lib/yggdra/yggdra-<version>-linux-x86_64`, links `~/.local/bin/yggdra` to it, checks that `yggdra version` runs, and keeps one version. `--prefix` replaces `~/.local`, and `--uninstall` takes the same `--prefix`. When `~/.local/bin` is not in `PATH`, it prints a line that says to add it. The details are in [docs/development.md](docs/development.md#the-install-script).
+It unpacks the release into `~/.local/lib/yggdra/yggdra-<version>-linux-x86_64`, links `~/.local/bin/yggdra` to it, checks that `yggdra version` runs, and keeps one version. `--prefix` replaces `~/.local`, and `--uninstall` takes the same `--prefix`. When `~/.local/bin` is not in `PATH`, it prints a line that says to add it. The details are in [docs/development.md](docs/development.md#the-install-script). It does not run on NixOS: use the [Nix package](#with-nix) there.
 
 Without the script:
 
