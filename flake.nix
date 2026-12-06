@@ -1,10 +1,10 @@
 {
-  description = "yggdra development environment";
+  description = "yggdra: a native viewer of the architecture of Go modules, and its development environment";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs =
-    { nixpkgs, ... }:
+    { self, nixpkgs, ... }:
     let
       inherit (nixpkgs) lib;
       # The MVP targets Linux only.
@@ -16,6 +16,13 @@
         ] (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      # The program and the Go analyzer beside it (docs/development.md#nix-package). The dev shells below
+      # are what to build and test it with.
+      packages = forAllSystems (pkgs: rec {
+        yggdra = pkgs.callPackage ./nix/package.nix { };
+        default = yggdra;
+      });
+
       devShells = forAllSystems (pkgs: {
         # Not mkShellNoCC: its linker setup hook puts raylib on the search path and runpath of Odin programs.
         default = pkgs.mkShell {
@@ -82,18 +89,34 @@
             };
       });
 
-      checks = forAllSystems (pkgs: {
-        # vendor:raylib binds one raylib version; linking another breaks the ABI without an error.
-        raylib-binding = pkgs.runCommand "raylib-binding" { } ''
-          binding=${pkgs.odin}/share/vendor/raylib/raylib.odin
-          if ! grep -Eq '^VERSION[[:space:]]*::[[:space:]]*"${lib.escapeRegex pkgs.raylib.version}"' "$binding"; then
-            echo "raylib ${pkgs.raylib.version} does not match the version vendor:raylib binds:" >&2
-            grep -E '^VERSION[[:space:]]*::' "$binding" >&2
-            exit 1
-          fi
-          touch $out
-        '';
-      });
+      checks = forAllSystems (
+        pkgs:
+        let
+          package = self.packages.${pkgs.stdenv.hostPlatform.system}.yggdra;
+          # Only what the check runs: the fixture that it scans and the snapshot that it compares with.
+          fixtures = lib.fileset.toSource {
+            root = ./fixtures;
+            fileset = lib.fileset.unions [
+              ./fixtures/go/calls
+              ./fixtures/go/dep
+              ./fixtures/snapshots/golden/calls.jsonl
+            ];
+          };
+        in
+        {
+          # vendor:raylib binds one raylib version; linking another breaks the ABI without an error.
+          raylib-binding = pkgs.runCommand "raylib-binding" { } ''
+            sh ${./nix/check-raylib-binding.sh} ${pkgs.odin}/share/vendor/raylib/raylib.odin ${pkgs.raylib.version}
+            touch $out
+          '';
+
+          # Builds the package and runs it offline in the sandbox, with no go command on PATH.
+          package = pkgs.runCommand "yggdra-package-check" { } ''
+            sh ${./nix/check-package.sh} ${package} ${package.version} go${pkgs.go_1_27.version} ${fixtures}
+            touch $out
+          '';
+        }
+      );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
     };
