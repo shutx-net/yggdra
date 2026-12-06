@@ -4,3 +4,9 @@ description: How to use yggdra, a local viewer of the architecture of a Go modul
 url: https://shutx-net.github.io
 baseurl: /yggdra
 theme: jekyll-theme-primer
+# The Pages source of the repository is its root, so the theme's "Improve this page" link would miss
+# docs/guide; jekyll-github-metadata merges this over what the API reports.
+github:
+  source:
+    branch: main
+    path: docs/guide
