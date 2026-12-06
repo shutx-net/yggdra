@@ -18,7 +18,7 @@ cd "$root" || exit 1
 
 # Name what is missing, instead of failing every step with "command not found". build-imgui.sh
 # checks g++ and ar itself.
-for tool in go gofmt odin odinfmt g++; do
+for tool in go gofmt staticcheck odin odinfmt g++ shellcheck; do
 	if ! command -v "$tool" >/dev/null 2>&1; then
 		echo "check.sh: $tool not found; run this inside the dev shell: nix develop -c sh tools/check.sh" >&2
 		exit 1
@@ -78,6 +78,22 @@ odinfmt_check() {
 	fi
 }
 
+staticcheck_check() {
+	(cd plugins/go-analyzer && staticcheck ./...)
+}
+
+# Every shell script outside hidden directories, which hold git's files and, in a checkout that has
+# them, other worktrees with their own copies of the scripts. No script found fails, so that the step
+# cannot pass by checking nothing.
+shellcheck_check() {
+	find . -name '.?*' -prune -o -name '*.sh' -type f -print >"$tmp/scripts.out" || return 1
+	if [ ! -s "$tmp/scripts.out" ]; then
+		echo "no shell script found"
+		return 1
+	fi
+	find . -name '.?*' -prune -o -name '*.sh' -type f -exec shellcheck {} +
+}
+
 # A package with tests that is not in $packages would pass without its tests ever running.
 test_list() {
 	find core tools -name '*_test.odin' | sed 's|/[^/]*$||' | LC_ALL=C sort -u >"$tmp/with-tests.out"
@@ -99,11 +115,12 @@ odin_test() {
 	env "$@" odin test "$package" -vet -strict-style -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$tmp/$(basename "$package")"
 }
 
-# The order is that of docs/development.md: the Go analyzer, Build, Test, Format. The Dear ImGui
-# library comes before the Odin build, which links it, and the analyzer comes before the two tests
-# that run it.
+# The order is that of docs/development.md: the Go analyzer, Build, Test, Format, Shell Scripts. The
+# Dear ImGui library comes before the Odin build, which links it, and the analyzer comes before the
+# two tests that run it.
 step gofmt gofmt_check
 step go-vet go -C plugins/go-analyzer vet ./...
+step staticcheck staticcheck_check
 step go-test go -C plugins/go-analyzer test -count=1 ./...
 step go-mod-tidy go -C plugins/go-analyzer mod tidy -diff
 step build-imgui sh third_party/build-imgui.sh
@@ -117,6 +134,7 @@ done
 step odin-test-core/plugin-analyzer odin_test core/plugin YGGDRA_ANALYZER="$root/bin/go-analyzer"
 step odin-test-core/yggdra-analyzer odin_test core/yggdra YGGDRA_ANALYZER="$root/bin/go-analyzer"
 step odinfmt odinfmt_check
+step shellcheck shellcheck_check
 
 if [ -n "$failed" ]; then
 	echo "check.sh: failed:$failed"
