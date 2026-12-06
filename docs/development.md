@@ -1,6 +1,6 @@
 # Development Environment
 
-The development tools come from the Nix flake at the repository root (`flake.nix` and `flake.lock`). The flake defines shells for `x86_64-linux` and `aarch64-linux`; only `x86_64-linux` has been run. It also defines a second shell, `release`, for `x86_64-linux` only, which builds the release tarball ([Release](#release)). The rest of this document is about the default shell.
+The development tools come from the Nix flake at the repository root (`flake.nix` and `flake.lock`). The flake defines shells and a package for `x86_64-linux` and `aarch64-linux`; only `x86_64-linux` has been run. It also defines a second shell, `release`, for `x86_64-linux` only, which builds the release tarball ([Release](#release)). The package, `yggdra`, builds the program and the analyzer for Nix and NixOS users ([Nix Package](#nix-package)). The rest of this document is about the default shell.
 
 ## Entering the Shell
 
@@ -42,6 +42,8 @@ nix fmt
 nix flake check --all-systems
 ```
 
+The check also builds the Nix package and runs its checks ([Nix Package](#nix-package)), so it takes a build of Dear ImGui and of the analyzer. It builds only the checks of the machine's own system (`x86_64-linux` here); `--all-systems` evaluates the others.
+
 ## Go Analyzer
 
 The Go analyzer is the Go module in `plugins/go-analyzer`. The repository root has no `go.mod`, so run these commands from that directory, inside the dev shell:
@@ -66,7 +68,7 @@ go test -run TestGolden -update .  # rewrites the golden snapshots
 - The module has no `staticcheck.conf`, so `staticcheck` runs its default checks. It keeps a cache in `~/.cache/staticcheck`, outside the repository, as `go` keeps its build cache. A finding is fixed in the code or, when it is wrong, silenced on its line with a `//lint:ignore <check> <reason>` comment.
 - The test cache does not see `fixtures/`, which lies outside the analyzer's module. After changing anything there, run `go test -count=1 ./...`.
 - Golden snapshots are never edited by hand, and each change made by `-update` is reviewed against [go-analyzer.md](go-analyzer.md#tests). Every golden snapshot records the full version of the `go` command as `go_version`, so a change of the pinned Go version (see Tool Versions) changes all of them. Regenerate them in the same change.
-- The analyzer's own dependencies, `golang.org/x/mod` and `golang.org/x/tools`, resolve from the module cache. The first build or test on a machine that lacks them fetches them from the module proxy, and nothing else in these commands uses the network. `go mod tidy -diff` checks `go.mod` and `go.sum`. Tidy also loads the tests of dependencies, so `go.sum` lists `github.com/google/go-cmp`, which only the tests of `golang.org/x/tools` import. With `GOPROXY=off`, the check works only when the module cache holds that module.
+- The analyzer's own dependencies, `golang.org/x/mod` and `golang.org/x/tools`, resolve from the module cache. The first build or test on a machine that lacks them fetches them from the module proxy, and nothing else in these commands uses the network. `go mod tidy -diff` checks `go.mod` and `go.sum`. A change of `go.mod` or `go.sum` also changes `vendorHash` of the Nix package, in the same change ([Nix Package](#what-it-builds)). Tidy also loads the tests of dependencies, so `go.sum` lists `github.com/google/go-cmp`, which only the tests of `golang.org/x/tools` import. With `GOPROXY=off`, the check works only when the module cache holds that module.
 
 To run the analyzer on a module, build it and pass the module's directory. The record stream goes to stdout, so redirect it into a file outside the repository to keep it. The flags are listed in [go-analyzer.md](go-analyzer.md#command-line). This run compares its output with a golden snapshot and prints nothing when they are equal:
 
@@ -208,6 +210,7 @@ The file `VERSION` at the repository root is the single source of the release's 
 
 - `yggdra` takes the number from `VERSION` when it is compiled (`#load` in `core/yggdra/version.odin`), so no copy of it exists in Odin source.
 - The Go analyzer writes the number as `analyzer.version` in the header of every snapshot. `go:embed` cannot reach a file outside the analyzer's module, so `analyzerVersion` in `plugins/go-analyzer/main.go` is a copy, and `TestVersionMatchesRepository` fails when it differs from `VERSION`.
+- The Nix package takes its version from `VERSION` too (`builtins.readFile`), and the `package` check compares what the built programs print with it.
 - Both numbers are fixed by the source: no build flag, build time, or git state changes them, and a plain `go build` and `odin build` give the right one.
 
 To change the version:
@@ -235,9 +238,9 @@ To change the version:
 find . -name '.?*' -prune -o -name '*.sh' -type f -exec shellcheck {} +   # from the repository root, inside the dev shell
 ```
 
-- This runs shellcheck on every `*.sh` file of the repository: the installer `install.sh` at the repository root, the scripts of `tools/`, `third_party/build-imgui.sh`, and the fake analyzers in `core/plugin/testdata`. It skips hidden files and directories, which hold git's files and, in a checkout that has them, other worktrees with their own copies of the scripts (such as `.claude/worktrees/`).
+- This runs shellcheck on every `*.sh` file of the repository: the installer `install.sh` at the repository root, the scripts of `tools/` and `nix/`, `third_party/build-imgui.sh`, and the fake analyzers in `core/plugin/testdata`. It skips hidden files and directories, which hold git's files and, in a checkout that has them, other worktrees with their own copies of the scripts (such as `.claude/worktrees/`).
 - Every script starts with `#!/bin/sh`, so shellcheck checks it as a POSIX shell script. It runs with its default options, so a finding of any level fails, `info` and `style` too. A finding is fixed in the script or, when it is wrong, silenced with a `# shellcheck disable=<code>` comment that says why.
-- Shell code that is not in a `*.sh` file is not checked: the `run` steps of the workflows and the script of the `raylib-binding` check in `flake.nix`.
+- Shell code that is not in a `*.sh` file is not checked: the `run` steps of the workflows. The two scripts of the Nix package, `nix/check-package.sh` and `nix/check-raylib-binding.sh`, are `*.sh` files and are checked.
 
 ## Full Check
 
@@ -256,16 +259,16 @@ nix develop -c sh tools/check.sh   # from the repository root, outside the dev s
 - It writes what Build writes (`bin/go-analyzer`, `bin/yggdra`, and the Dear ImGui library, which `.gitignore` ignores) and everything else to a temporary directory that it removes. It needs no git, so it runs in a copy made by `git archive` too.
 - It uses the network only as [Go Analyzer](#go-analyzer) says: the module proxy, for the analyzer's dependencies and for `go-cmp`, which `go mod tidy -diff` needs.
 - It takes about a minute when the dev shell is already in the Nix store, and the Dear ImGui build is about half of that.
-- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; the [release](#release) build, which needs the release shell and takes its own time; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); a lint of the shell code that is not in a `*.sh` file ([Shell Scripts](#shell-scripts)); or any check of the links in the Markdown files.
+- It does not run the windowed commands of [Run](#run) and [Scripted Runs](#scripted-runs), which need a display ([Running Without a Display](#running-without-a-display) is not used); the `YGGDRA_REAL_SNAPSHOTS` variants of [Test](#test), because the snapshots are not in the repository; the [viewer spike](#viewer-spike), which is kept as a record; the [release](#release) build, which needs the release shell and takes its own time; `nix fmt` and `nix flake check --all-systems`, which run after a change of the flake ([Tool Versions](#tool-versions)); the second one is not part of the script, but [CI](#the-check-workflow) runs it as a second step; a lint of the shell code that is not in a `*.sh` file ([Shell Scripts](#shell-scripts)); or any check of the links in the Markdown files.
 - A change to a command above that the script also runs changes the script in the same change, and a change to the script changes this section.
 
 ### CI
 
-Two workflows run on GitHub Actions for every pull request and every push to `main`. [.github/workflows/check.yml](../.github/workflows/check.yml) (`check`) runs the full check. [.github/workflows/tarball.yml](../.github/workflows/tarball.yml) (`tarball`) builds the release tarball and checks it on a distribution without Nix ([The Tarball Workflow](#the-tarball-workflow)). They are the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
+Two workflows run on GitHub Actions for every pull request and every push to `main`. [.github/workflows/check.yml](../.github/workflows/check.yml) (`check`) runs the full check and then the flake checks. [.github/workflows/tarball.yml](../.github/workflows/tarball.yml) (`tarball`) builds the release tarball and checks it on a distribution without Nix ([The Tarball Workflow](#the-tarball-workflow)). They are the repository's own CI, not the analysis in CI that [initial-plan.md](initial-plan.md) plans for Phase 6.
 
 #### The Check Workflow
 
-On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, `check.yml` runs `nix develop -c sh tools/check.sh`.
+On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-action`, `check.yml` runs two steps. The first is `nix develop -c sh tools/check.sh`. The second, `nix flake check --all-systems -L`, runs also when the first failed (`if: ${{ !cancelled() }}`), so that one run shows both.
 
 - The runner gets the dev shell from cache.nixos.org, about 750 MiB to download and 3 GiB unpacked, and builds nothing. Nothing is cached between runs: not the Nix store, not the Go module cache, and not the Go build cache.
 - The runner has no display and no GPU, which the full check does not need. Its `/bin/sh`, with which the tests of `core/plugin` and `core/yggdra` run their fake analyzers, is dash rather than bash. Those tests passed when run with dash from the pinned nixpkgs.
@@ -273,7 +276,8 @@ On an `ubuntu-24.04` runner, after `actions/checkout` and `cachix/install-nix-ac
 - A new push to a pull request cancels the check that is still running for it. Every push to `main` is checked. A run stops after 30 minutes.
 - Each action is pinned to the full SHA of the commit of a release tag, with the tag in a comment. To move to another release, `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` gives the tag's object. When its type is `tag`, `gh api repos/<owner>/<repo>/git/tags/<sha>` gives the commit. Change the SHA and the comment together.
 - `cachix/install-nix-action` installs the Nix version that it pins (2.36.0 for v32.1.0), which can differ from the Nix of a local machine.
-- `check.yml` runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either, apart from the release build and the check of the tarball, which `tarball.yml` runs. Among those that no workflow runs are `nix flake check --all-systems` and any check of the links in the Markdown files. Run them by hand when they apply.
+- The second step builds the Nix package and runs its checks (`raylib-binding` and `package`, [Nix Package](#nix-package)) from the runner's empty store, so a stale `vendorHash` fails there. It builds the package from source (Dear ImGui and the analyzer; Odin, Go, and raylib come from cache.nixos.org), within the job's 30-minute timeout, which is unchanged. The step has not run on a runner yet, so its time is not known; the first pull request that carries it shows it. It does not check `nix fmt`.
+- Apart from the flake checks, `check.yml` runs nothing but the full check, so what the full check does not run (the bullet above that begins "It does not run") is not run in CI either, apart from the release build and the check of the tarball, which `tarball.yml` runs. No workflow runs `nix fmt` or any check of the links in the Markdown files. Run them by hand when they apply.
 - Both workflows use the same pins of `actions/checkout` and `cachix/install-nix-action`, and the same permissions, concurrency rule, and Nix options. Change the pins of the two files together.
 
 #### The Tarball Workflow
@@ -308,7 +312,7 @@ nix develop .#release -c sh tools/release.sh   # from any directory in the repos
 
 This builds `dist/yggdra-<VERSION>-linux-x86_64.tar.gz` and `dist/yggdra-<VERSION>-linux-x86_64.tar.gz.sha256` from the committed tree and prints their path and checksum. `<VERSION>` is the file [VERSION](#version). `.gitignore` ignores `dist/`. The command publishes nothing: [Publishing](#publishing) is a separate step.
 
-It needs Nix and the network on a first run, as [Build](#build) does. The release shell comes from the Nix cache, and so do the source archives that its `YGGDRA_*` variables name: raylib, Odin (151 MiB, for its license), Go, zig, and glibc (for their license texts). The Go module proxy gives the analyzer's modules. Later runs need nothing but the store and the module cache. The release shell is the second dev shell of `flake.nix`, for `x86_64-linux` only. It holds the same Go and Odin as the default shell, and zig, `wayland-scanner`, `make`, binutils, and git. It has no package: the flake gains a shell and nothing else.
+It needs Nix and the network on a first run, as [Build](#build) does. The release shell comes from the Nix cache, and so do the source archives that its `YGGDRA_*` variables name: raylib, Odin (151 MiB, for its license), Go, zig, and glibc (for their license texts). The Go module proxy gives the analyzer's modules. Later runs need nothing but the store and the module cache. The release shell is the second dev shell of `flake.nix`, for `x86_64-linux` only. It holds the same Go and Odin as the default shell, and zig, `wayland-scanner`, `make`, binutils, and git. The package of the flake is a different build, for Nix and NixOS users ([Nix Package](#nix-package)).
 
 [CI](#the-tarball-workflow) builds the tarball with this command for every pull request and checks it on a distribution without Nix with [tools/release-check.sh](#checks-without-nix) ([.github/workflows/tarball.yml](../.github/workflows/tarball.yml)); it uploads nothing.
 
@@ -374,7 +378,7 @@ Each rule was shown to fail first, on programs that break it: the dev build `bin
 
 ### Checked on NixOS
 
-The tarball is built for systems that have `/lib64/ld-linux-x86-64.so.2`, and NixOS has none, so it cannot run there as it is, and the script does not run it: running it on a distribution without Nix is the separate check of [Checks Without Nix](#checks-without-nix). On this machine the result was checked through a patched copy, which is not a check outside Nix: extract the tarball, run `patchelf --set-interpreter <glibc>/lib/ld-linux-x86-64.so.2` on the copy of `yggdra` (an explicit call of `ld.so` would make `/proc/self/exe` the loader and break the analyzer lookup), and set `LD_LIBRARY_PATH` to `/run/opengl-driver/lib` and the `lib` directories of the `.out` outputs of libglvnd, libx11, libxrandr, libxinerama, libxcursor, libxi, libxext, libxrender, libxfixes, wayland, libxkbcommon, libxcb, libxau, and libxdmcp. Then `version`, `scan` of `fixtures/go/calls` (equal to `fixtures/snapshots/golden/calls.jsonl` byte for byte), and `open` and `view` with `--script calls` ran on Wayland and on X11 and exited 0 ([Scripted Runs](#scripted-runs)).
+The tarball is built for systems that have `/lib64/ld-linux-x86-64.so.2`, and NixOS has none, so it cannot run there as it is. NixOS users run the [Nix package](#nix-package) instead. The script does not run the tarball there: running it on a distribution without Nix is the separate check of [Checks Without Nix](#checks-without-nix). On this machine the result was checked through a patched copy, which is not a check outside Nix: extract the tarball, run `patchelf --set-interpreter <glibc>/lib/ld-linux-x86-64.so.2` on the copy of `yggdra` (an explicit call of `ld.so` would make `/proc/self/exe` the loader and break the analyzer lookup), and set `LD_LIBRARY_PATH` to `/run/opengl-driver/lib` and the `lib` directories of the `.out` outputs of libglvnd, libx11, libxrandr, libxinerama, libxcursor, libxi, libxext, libxrender, libxfixes, wayland, libxkbcommon, libxcb, libxau, and libxdmcp. Then `version`, `scan` of `fixtures/go/calls` (equal to `fixtures/snapshots/golden/calls.jsonl` byte for byte), and `open` and `view` with `--script calls` ran on Wayland and on X11 and exited 0 ([Scripted Runs](#scripted-runs)).
 
 ### Checks Without Nix
 
@@ -454,7 +458,7 @@ curl -fsSL https://raw.githubusercontent.com/shutx-net/yggdra/main/install.sh | 
 - It can be piped into `sh` (`curl -fsSL <raw URL> | sh`, with flags after `sh -s --`). Its code is in functions and the last line is `main "$@"`, so nothing runs until the whole script has been read, and a download that stops in the middle runs nothing. It does not use `$0` or its own path, and the one program of the release that it runs, `yggdra version`, reads `/dev/null`, so nothing reads the rest of the script from the pipe.
 - The checksum file comes from the same release as the tarball, so the check guards against a damaged or truncated download, not against a release that was changed on GitHub. The script says so in its header.
 - [tools/release-check.sh](../tools/release-check.sh) installs the real tarball with this script and uninstalls it in its `install` step ([Checks Without Nix](#checks-without-nix)), so CI covers the script on the real layout in the AlmaLinux 8 container of [The Tarball Workflow](#the-tarball-workflow).
-- On NixOS it stops at step 7: the tarball needs `/lib64/ld-linux-x86-64.so.2`, which NixOS lacks ([Checked on NixOS](#checked-on-nixos)), so `yggdra version` cannot run there, and nothing is installed (the directories that it made are removed again).
+- On NixOS it stops at step 7: the tarball needs `/lib64/ld-linux-x86-64.so.2`, which NixOS lacks ([Checked on NixOS](#checked-on-nixos)), so `yggdra version` cannot run there, and nothing is installed (the directories that it made are removed again). The [Nix package](#nix-package) is the way to run yggdra on NixOS.
 
 [tools/install-test.sh](../tools/install-test.sh) tests it:
 
@@ -463,6 +467,63 @@ sh tools/install-test.sh   # inside the dev shell, from any directory; offline
 ```
 
 The test needs no network and no real `curl`. It puts a fake `curl` and a fake `uname` first on `PATH`: the fake `curl` logs its arguments and serves files from a directory of the test (it answers the query for the latest release with the address that GitHub redirects to), and the fake `uname` makes the result independent of the host. It builds its own tarballs of shell scripts, with the `.sha256` that [tools/release.sh](../tools/release.sh) writes, and never reads `dist/`. It sets `HOME` and `TMPDIR` to directories of its own, unsets the `XDG_*` directories, checks after every case that the script left nothing in that `TMPDIR`, and removes everything that it writes. For each case it prints `install-test.sh: == <case>` and then `ok` or `FAILED`, in the manner of the other scripts, and its last line is `install-test.sh: all checks passed` or `install-test.sh: failed:` with the names. The cases are `file-install`, `reinstall`, `upgrade`, `default-prefix`, `relative-prefix`, `prefix-spelling` (`./p`, `p`, `p/`, `$PWD//p`, and `$PWD/./p` are one installation, and a `..` prefix exits 2 with nothing written), `failed-leaves-nothing` (a failed install leaves a fresh prefix absent, an empty prefix empty, a prefix with its own `lib` as it was, and a prefix whose `bin` is a file as it was), `stdin` (`sh -s` reads the script from a pipe, as `curl ... | sh` gives it), `path-hint`, `checksum-mismatch`, `checksum-missing`, `checksum-malformed`, `bad-listing`, `symlink-program`, `missing-program`, `bad-version-output`, `foreign-link`, `platform`, `usage`, `download-version`, `download-latest`, `latest-bad`, `download-missing`, `uninstall`, and `help`. [The full check](#full-check) runs it as its last step, `install-test`. It also passed with dash from the pinned nixpkgs as `sh`, the shell of CI's `/bin/sh`. It does not test a real download from GitHub, and it cannot run a real release tarball, which is the work of [Checks Without Nix](#checks-without-nix).
+
+## Nix Package
+
+```bash
+nix build .#yggdra                                          # from the repository root; `.#` is the same package; the result link is `result`
+nix run .# -- version                                       # prints `yggdra 0.1.0`; everything after `--` goes to yggdra
+nix run .# -- scan fixtures/go/calls --output <file>.jsonl -- -goos linux -goarch amd64
+nix flake check --all-systems -L                            # builds the package and runs both flake checks; CI runs it
+nix build .#checks.x86_64-linux.package                     # only the package check
+nix build .#yggdra.go-analyzer.goModules --rebuild          # fetches the analyzer's modules again and confirms vendorHash
+nix profile add .#yggdra                                    # installs it for the current user (`nix profile install` is a deprecated alias in the pinned Nix 2.35)
+```
+
+The flake has a package, `packages.<system>.yggdra`, also `default`, so that Nix and NixOS users can run and install yggdra without the release tarball, which does not run on NixOS ([Checked on NixOS](#checked-on-nixos)). The project owner asked for it on 2026-12-07. [README.md](../README.md#with-nix) tells a user how to use it. It is built from the source of the commit that the flake names, on the user's machine, from the flake's pinned nixpkgs. It exists from the commit that added it on, so the tag `v0.1.0` has none.
+
+The files are [nix/package.nix](../nix/package.nix) (the package), [nix/check-raylib-binding.sh](../nix/check-raylib-binding.sh) (the raylib guard), and [nix/check-package.sh](../nix/check-package.sh) (the package check). `flake.nix` calls the package with `callPackage` and defines the two checks.
+
+### What It Builds
+
+- Two derivations. `yggdra-go-analyzer` (`buildGoModule`, reachable as `yggdra.go-analyzer`) builds `plugins/go-analyzer` with `CGO_ENABLED=0` and `-s -w`. `yggdra` (`stdenv.mkDerivation`) builds Dear ImGui with `third_party/build-imgui.sh` and `core/yggdra` with `odin build -vet -strict-style`, and installs both programs.
+- The pins are the dev shell's: Odin, raylib, and the Go of the first row of [Tool Versions](#tool-versions) (`go_1_27`) come from the nixpkgs revision in `flake.lock`. nixpkgs has no `buildGo127Module`, so the analyzer's builder is `buildGoModule.override { go = go_1_27; }`. The version is `VERSION` ([Version](#version)).
+- Layout of the output:
+  - `$out/libexec/yggdra/yggdra` and `$out/libexec/yggdra/go-analyzer`, regular files. `yggdra` looks for the analyzer next to its own real path and never on `PATH` ([core.md](core.md#the-analyzers-location)), so the two stay together.
+  - `$out/bin/yggdra`, a binary wrapper (`makeBinaryWrapper`) that starts the program in `libexec`. There is no `bin/go-analyzer`: the analyzer is not on `PATH`.
+- The `go` command. The analyzer runs the first `go` on `PATH` ([go-analyzer.md](go-analyzer.md#the-go-release)), and the wrapper appends the bin directory of the pinned `go_1_27` to `PATH` (`--suffix PATH`). So `nix run` works with no Go installed, and a `go` that the user has earlier on `PATH` wins; a newer one than 1.27 is still refused, as everywhere. The project owner chose this on 2026-12-07. The trade-off: the pinned Go is a fallback that a user with their own Go does not use, and Go is about half of the closure (269 MiB of 556 MiB on 2026-12-07), which the user with their own Go pays for too. A wrapper that put the pinned Go first would make the analysis independent of the user's Go, and was not chosen.
+- The sources are filtered with `lib.fileset`: `yggdra` takes only `VERSION`, `core`, and `third_party`, and the analyzer takes only the `.go`, `go.mod`, and `go.sum` files of `plugins/go-analyzer`. A change outside these files (for example in `docs/`) rebuilds neither; a change to any file of `core/` or `third_party/`, its Markdown files included, rebuilds `yggdra`.
+- The `odin build` command runs with `NIX_ENFORCE_PURITY=0`. Odin links the Dear ImGui archive as `-L/ -l:"<absolute path>"`, and the purity filter of nixpkgs' `ld` and `cc` wrappers drops `-L/`, so the archive would not be found. The variable is set for that command only.
+- Odin stores the absolute path of every source file of its core library in the program, which would pull Odin and clang, about 2.5 GB, into the closure. `postFixup` runs `remove-references-to -t <odin>` on the program, and `disallowedReferences = [ odin ]` fails the build when a reference is left. This was shown to fail first, with `remove-references-to` removed.
+- `doCheck = false` for the analyzer. Its tests need `fixtures/`, which lies outside the module, and `YGGDRA_OLDER_GO`, and they run in the [full check](#full-check). The `package` check runs the built analyzer against a golden snapshot instead.
+- The raylib guard. `vendor:raylib` binds one raylib version ([Tool Versions](#tool-versions)). `nix/check-raylib-binding.sh <raylib.odin> <raylib version>` fails when they differ. The `raylib-binding` flake check runs it, and so does the package's build before it compiles anything, so the rule is in one place and a build with another raylib stops at once.
+- `vendorHash` in `nix/package.nix` is the hash of the analyzer's Go modules. A change of `plugins/go-analyzer/go.mod` or `go.sum` changes it, and it is changed in the same change. To get the new one, set it to `lib.fakeHash`, run `nix build .#yggdra`, and copy the hash that the error prints after `got:`. `nix build .#yggdra.go-analyzer.goModules --rebuild` confirms it. A stale hash fails the build, and CI builds from an empty store, so it catches a hash that a local store hides.
+
+### The Check
+
+The flake check `package` (`nix build .#checks.x86_64-linux.package`, derivation `yggdra-package-check`) runs `nix/check-package.sh <out> <version> <go version> <fixtures root>` in the Nix sandbox, offline, with the package from the same flake. The script keeps going after a failed step and prints `check-package.sh: ok <step>` or `FAILED <step>` for each, in the manner of [`tools/check.sh`](#full-check). Its steps:
+
+1. `layout`: `bin/yggdra` is an executable, `libexec/yggdra/yggdra` and `libexec/yggdra/go-analyzer` are regular executable files, and there is no `bin/go-analyzer`.
+2. `yggdra-version`: `yggdra version` prints exactly `yggdra <VERSION>`.
+3. `go-analyzer-version`: `go-analyzer -version` prints `go-analyzer <VERSION> (built with <go>)`.
+4. `no-go`: no `go` command is on `PATH` of the check, so the next step runs on the Go that the wrapper appends.
+5. `scan`: `yggdra scan fixtures/go/calls` writes the bytes of `fixtures/snapshots/golden/calls.jsonl`. The golden snapshot records the Go release, so this passes only while the package's Go is the one that wrote it (`go1.27.3` on 2026-12-07, both `go_1_27` of `flake.lock`). A lock update that moves the Go changes the goldens in the same change ([Version](#version)).
+6. `newer-go`: a fake `go` that reports `go1.99.0`, first on `PATH`, makes `yggdra scan` exit 1, name `go1.99.0`, and write no file.
+
+The check was shown to fail first, with a wrong expected version, with a raylib of another version, and with the references to Odin left in.
+
+The flake check `raylib-binding` is the guard above, on nixpkgs' raylib. `nix flake check --all-systems` builds the checks of `x86_64-linux` and only evaluates those of `aarch64-linux`.
+
+### Platforms
+
+The package is defined for `x86_64-linux` and `aarch64-linux`. Only `x86_64-linux` is built and run: aarch64 has been evaluated and not built ([core.md](core.md#views) says the same of the viewer). Other platforms have no package.
+
+### Running It
+
+- `bin/yggdra scan` and the analyzer need no display. `open` and `view` need GL drivers, which the package does not bring: nixpkgs' GLFW loads the X11, Wayland, and libGL libraries by store path, and the drivers come from the system ([raylib Under Nix](#raylib-under-nix)). On NixOS they are in `/run/opengl-driver` when `hardware.graphics.enable` is set. The system's drivers are loaded with the flake's glibc and C++ runtime, so a NixOS whose nixpkgs is much newer than `flake.lock` may fail to load them (a missing `GLIBC_` or `GLIBCXX_` version); the runs below were on NixOS 26.11.20261203 (nixpkgs dd3cfca, not the lock's 1a08097), whose drivers link the same glibc 2.44 and the libstdc++ of gcc 16.2 as the lock on 2026-12-07. On another distribution with Nix, a Nix program does not find the distribution's drivers. `scan` needs no GL and is expected to work there, but neither it nor `open` and `view` was run on such a system.
+- The `calls` script of [Scripted Runs](#scripted-runs) (`view` of `fixtures/snapshots/golden/calls.jsonl`) was run with the built `bin/yggdra` on NixOS on 2026-12-07, from an environment with only the system's `PATH`: on Wayland (`GLFW - Wayland`) and on X11 (`GLFW - X11`), each with ten screenshots and exit status 0, with only the GLFW 65548 `WARNING` lines on Wayland and none on X11, as the dev build has ([Scripted Runs](#scripted-runs)).
+- The closure of the output is 582,765,224 bytes (556 MiB) on 2026-12-07 (`nix path-info -S --closure-size`). The largest parts are raylib with its libraries (about 316 MiB), Go 1.27.3 (269 MiB), and the program and the analyzer themselves, 3.2 MB and 5.9 MB. The closure holds no Odin, clang, binutils, gopls, staticcheck, or shellcheck. The program still holds the paths of Odin's source files as text (`/nix/store/eeeee...-odin-.../share/core/...` and `/build/source/core/...`), Odin's caller locations for panic and assert messages; they are not references, and `disallowedReferences` fails the build if a real one is left.
+- The package's `$out/libexec/yggdra/yggdra` has a RUNPATH of `$ORIGIN` and store paths only, and the interpreter of the glibc in the store.
 
 ## Viewer Spike
 
@@ -567,7 +628,7 @@ The vendored library, its build, the context, the backend, and the texture reset
 - nixpkgs' Odin also points `raygui` at a system library, which the shell does not provide. Programs that call no raygui procedures link without it.
 - `vendor:raylib/rlgl` does not link under nixpkgs' Odin. The patch above leaves `rlgl/rlgl.odin` alone, and it still names `../linux/libraylib.a`, which nixpkgs deletes, so a program that imports it fails with `cannot find -l:.../vendor/raylib/rlgl//../linux/libraylib.a`. `libraylib.so` exports the `rl*` procedures, so [rlgl.odin](../core/renderer/rlgl.odin) in `core/renderer` declares each one it uses in a `foreign` block against `system:raylib`, with `link_prefix = "rl"`, and nothing imports `vendor:raylib/rlgl`. The spike's [rlgl.odin](../spikes/phase1-viewer/rlgl.odin) is the original that it was ported from.
 - GLFW chooses between Wayland and X11 when raylib opens its window. GLFW 3.4 follows `XDG_SESSION_TYPE` when the matching `WAYLAND_DISPLAY` or `DISPLAY` is set, and otherwise tries Wayland first. In a Wayland session, `env XDG_SESSION_TYPE=x11` runs a program on X11 through XWayland. Unsetting `WAYLAND_DISPLAY` alone does not, because `libwayland` then connects to `wayland-0` anyway. raylib's INFO line `PLATFORM: DESKTOP (GLFW - <platform>)` names the result. On Wayland, raylib also logs `WARNING: GLFW: Error: 65548` three times at startup, because a Wayland client can neither read nor set its window position.
-- Programs built in the shell refer to store paths. They are for local development, not for distribution. [Release](#release) builds the program that is: it uses raylib's own build and zig instead.
+- Programs built in the shell refer to store paths. They are for local development, not for distribution. [Release](#release) builds the tarball for distributions without Nix, with raylib's own build and zig instead, and the [Nix package](#nix-package) is the way to run yggdra with Nix: it is built in the Nix sandbox, with its own raylib and a closure of store paths.
 
 ## Running Without a Display
 
