@@ -1,4 +1,4 @@
-# The repository's CI: the full check (tools/check.sh) in the Nix dev shell.
+# The repository's CI: the full check (tools/check.sh) in the Nix dev shell, then the flake checks.
 # What it runs, and how the actions are pinned and updated: docs/development.md#ci
 name: check
 
@@ -32,3 +32,8 @@ jobs:
             experimental-features = nix-command flakes
       - name: Full check
         run: nix develop -c sh tools/check.sh
+      # Builds the Nix package from an empty store, so a stale vendorHash fails here, and runs the
+      # `raylib-binding` and `package` checks (docs/development.md#nix-package).
+      - name: Flake checks
+        if: ${{ !cancelled() }}
+        run: nix flake check --all-systems -L
