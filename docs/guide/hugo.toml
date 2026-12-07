@@ -1,6 +1,11 @@
-# The site of the user guide, built with Hugo and published with GitHub Pages: docs/development.md#user-guide
-# tools/guide-build.sh builds it and checks the result; `hugo server --source docs/guide` previews it.
+# The site of the user guide, built with Hugo and the theme Hextra, and published with GitHub Pages:
+# docs/development.md#the-site. tools/guide-build.sh builds it and checks the result;
+# `hugo server --source docs/guide --renderToMemory` previews it.
 baseURL = 'https://shutx-net.github.io/yggdra/'
+
+# Hextra, copied into third_party/hextra (third_party/README.md#hextra).
+themesDir = '../../third_party'
+theme = 'hextra'
 
 # The addresses of the pages: /en/<page>.html and /ja/<page>.html, each language's index.md at /en/ and
 # /ja/, and the guide's own index.md, which chooses a language, at the root.
@@ -11,21 +16,25 @@ disableDefaultLanguageRedirect = true
 disableKinds = ['404', 'rss', 'sitemap', 'taxonomy', 'term']
 noBuildLock = true
 
+# Only the HTML pages: no llms.txt and no Markdown copies of the pages, which the theme can also make.
+[outputs]
+home = ['html']
+page = ['html']
+section = ['html']
+
+# The build fetches nothing from another site, and fails if the theme tries to.
+[security.http]
+urls = ['none']
+
 [languages.en]
 locale = 'en'
 title = 'yggdra User Guide'
 weight = 1
-[languages.en.params]
-description = 'How to use yggdra, a local viewer of the architecture of a Go module'
-edit = 'Edit this page on GitHub'
 
 [languages.ja]
 locale = 'ja'
 title = 'yggdra 使い方ガイド'
 weight = 2
-[languages.ja.params]
-description = 'Go モジュールのアーキテクチャをローカルで表示する yggdra の使い方'
-edit = 'このページを GitHub で編集'
 
 # Each language is its directory, and its index.md is the language's home page, which Hugo calls _index.md.
 [[module.mounts]]
@@ -61,19 +70,129 @@ target = 'content/chooser.md'
 [module.mounts.sites.matrix]
 languages = ['en']
 
-[[cascade]]
-url = '/'
-[cascade.target]
-path = '/chooser'
-
 # The screenshots, which the two languages share.
 [[module.mounts]]
 source = 'images'
 target = 'static/images'
 
-[markup.goldmark.renderHooks.image]
-useEmbedded = 'never'
+# The theme's license, which goes with the theme's stylesheet and scripts that the site carries.
+[[module.mounts]]
+source = '../../third_party/hextra/LICENSE'
+target = 'static/licenses/hextra.txt'
 
-# Code blocks are plain, with no colors.
+# What a page would say in its front matter, which the pages leave out so that github.com shows the
+# Markdown as it is. The theme shows the title above the page and names the page by it in the sidebar,
+# the breadcrumb, and the links to the previous and next page. A title is the page's first heading, and
+# tools/guide-build.sh checks that they agree. The weight is the order of the sidebar, that of the list
+# of pages on each home page.
+#
+# The chooser: at the root, with the theme's plain layout, in no list of pages (so not in the sidebar of
+# the English pages, nor in their links to the previous and next page), and with the link that edits it.
+# It has no title, so its own first heading stays (layouts/_markup/render-heading.html), and its <title>
+# is the site's, not "yggdra User Guide – yggdra User Guide".
+[[cascade]]
+url = '/'
+type = 'page'
+build = { list = 'never' }
+params = { editURL = 'https://github.com/shutx-net/yggdra/edit/main/docs/guide/index.md' }
+target = { path = '/chooser' }
+
+# Every other page has the theme's layout of documentation, with the sidebar and the table of contents.
+# The chooser's entry comes first, because the first entry that gives a page a value wins.
+[[cascade]]
+type = 'docs'
+target = { path = '{/,/*}' }
+
+# The home pages. They are made from a file that the mounts rename, so the theme would link to _index.md.
+[[cascade]]
+title = 'yggdra User Guide'
+params = { editURL = 'https://github.com/shutx-net/yggdra/edit/main/docs/guide/en/index.md' }
+target = { path = '/', sites = { matrix = { languages = ['en'] } } }
+
+[[cascade]]
+title = 'yggdra 使い方ガイド'
+params = { editURL = 'https://github.com/shutx-net/yggdra/edit/main/docs/guide/ja/index.md' }
+target = { path = '/', sites = { matrix = { languages = ['ja'] } } }
+
+# A page's description would be its first lines, which are the links to the contents and to the other
+# language, so every page has the description of the guide.
+[[cascade]]
+description = 'How to use yggdra, a local viewer of the architecture of a Go module'
+target = { sites = { matrix = { languages = ['en'] } } }
+
+[[cascade]]
+description = 'Go モジュールのアーキテクチャをローカルで表示する yggdra の使い方'
+target = { sites = { matrix = { languages = ['ja'] } } }
+
+[[cascade]]
+title = 'Commands'
+weight = 1
+target = { path = '/commands', sites = { matrix = { languages = ['en'] } } }
+
+[[cascade]]
+title = 'The Viewer Window'
+weight = 2
+target = { path = '/viewer', sites = { matrix = { languages = ['en'] } } }
+
+[[cascade]]
+title = 'Panels and Status Bar'
+weight = 3
+target = { path = '/panels', sites = { matrix = { languages = ['en'] } } }
+
+[[cascade]]
+title = 'Reading the Results'
+weight = 4
+target = { path = '/analysis', sites = { matrix = { languages = ['en'] } } }
+
+[[cascade]]
+title = 'Common Tasks'
+weight = 5
+target = { path = '/workflows', sites = { matrix = { languages = ['en'] } } }
+
+[[cascade]]
+title = 'コマンド'
+weight = 1
+target = { path = '/commands', sites = { matrix = { languages = ['ja'] } } }
+
+[[cascade]]
+title = 'ビューアのウィンドウ'
+weight = 2
+target = { path = '/viewer', sites = { matrix = { languages = ['ja'] } } }
+
+[[cascade]]
+title = 'パネルとステータスバー'
+weight = 3
+target = { path = '/panels', sites = { matrix = { languages = ['ja'] } } }
+
+[[cascade]]
+title = '結果の読み方'
+weight = 4
+target = { path = '/analysis', sites = { matrix = { languages = ['ja'] } } }
+
+[[cascade]]
+title = 'よくある作業'
+weight = 5
+target = { path = '/workflows', sites = { matrix = { languages = ['ja'] } } }
+
+# The theme. Its texts, such as "On this page" and "Edit this page on GitHub", come in both languages
+# from third_party/hextra/i18n.
+[params.navbar]
+displayLogo = false
+
+[params.search]
+enable = false
+
+[params.editURL]
+enable = true
+base = 'https://github.com/shutx-net/yggdra/edit/main/docs/guide'
+
+[[menus.main]]
+name = 'GitHub'
+url = 'https://github.com/shutx-net/yggdra'
+weight = 1
+[menus.main.params]
+icon = 'github'
+
+# The colors of code come from the theme's stylesheet, light or dark with the page.
 [markup.highlight]
-codeFences = false
+noClasses = false

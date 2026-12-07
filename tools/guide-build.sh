@@ -1,10 +1,11 @@
 #!/bin/sh
-# Builds the site of the user guide, docs/guide, with Hugo, and checks what it built: the language
-# chooser and every page of the two languages are there, each with its language in <html lang> and a
-# link that edits its own Markdown file on GitHub; every page links to its counterpart in the other
-# language, and the chooser to both home pages; and every link and image that stays on the site names
-# a file of the site. The full check, tools/check.sh, runs it as the step guide-build, and the Pages
-# workflow publishes what it builds.
+# Builds the site of the user guide, docs/guide, with Hugo and the theme in third_party/hextra, and
+# checks what it built: the language chooser and every page of the two languages are there, each with
+# its language in <html lang>, one <h1> that is the first heading of its Markdown file, and a link that
+# edits that file on GitHub; every page links to its counterpart in the other language, and the chooser
+# to both home pages; every link and image that stays on the site names a file of the site; and no
+# page loads a script, a stylesheet, an image, or an icon from another host. The full check,
+# tools/check.sh, runs it as the step guide-build, and the Pages workflow publishes what it builds.
 #
 # Usage: sh tools/guide-build.sh <destination>    (from any directory, with hugo on PATH: the dev shell has it)
 #
@@ -61,16 +62,30 @@ problem() {
 	printf '%s\n' "guide-build.sh: $1" >>"$problems"
 }
 
-# expect <page> <language> <source>: the page was built, in that language, and links to the page
-# that edits its source, a path relative to docs/guide. The layout makes that link from the path of
-# the source file, and the link check below leaves it alone, because it leaves the site.
+# expect <page> <language> <source>: the page was built, in that language, with the first heading of
+# its source, a path relative to docs/guide, as its one <h1>, and links to the page that edits the
+# source. The theme makes the <h1> from the title that hugo.toml gives the page, and the heading hook
+# leaves out the source's own. The theme makes the edit link from the path of the source file, and
+# hugo.toml gives it to the pages that the mounts rename. The link check below leaves it alone, because
+# it leaves the site.
 expect() {
 	if [ ! -f "$dest/$1" ]; then
 		problem "$1: missing"
 		return
 	fi
-	if ! grep -q "<html lang=\"$2\">" "$dest/$1"; then
+	if ! grep -Eq "<html lang=\"$2\"[ >]" "$dest/$1"; then
 		problem "$1: has no <html lang=\"$2\">"
+	fi
+	heading=$(sed -n '1s/^# //p' "$guide/$3")
+	count=$(grep -o '<h1[ >]' "$dest/$1" | grep -c '')
+	if [ "$count" -ne 1 ]; then
+		problem "$1: has $count <h1>, not 1"
+	else
+		title=$(grep -o '<h1[ >][^<]*</h1>' "$dest/$1" | sed -e 's/<[^>]*>//g' -e "s/&#39;/'/g" \
+			-e 's/&quot;/"/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g')
+		if [ "$title" != "$heading" ]; then
+			problem "$1: its <h1> is \"$title\", but the first heading of $3 is \"$heading\" (hugo.toml gives the title)"
+		fi
 	fi
 	if ! grep -Fq "href=\"https://github.com/shutx-net/yggdra/edit/main/docs/guide/$3\"" "$dest/$1"; then
 		problem "$1: has no link that edits docs/guide/$3"
@@ -85,7 +100,9 @@ for lang in en ja; do
 done
 
 # Every href and src of every built page, as <page> TAB <value> TAB <the file of the site that it
-# names>, or "-" when it leaves the site, or nothing when it is another site or the same page.
+# names>, or "-" when it leaves the site, or "+" when the page loads it from another host: the src of
+# an element, or the href of a <link> other than rel="canonical" or "alternate". A link to another
+# site, a data: URL, and a link to the same page give nothing.
 cat >"$tmp/links.awk" <<'EOF'
 # resolve(t): the file of the site that the path t names, relative to the page's directory, or to
 # the site's root when it starts with /; "-" when it leaves the site.
@@ -132,20 +149,28 @@ BEGIN {
 
 {
 	s = $0
-	while (match(s, "(href|src)=\"[^\"]*\"")) {
+	while (match(s, "(<link [^>]*)?(href|src)=\"[^\"]*\"")) {
 		v = substr(s, RSTART, RLENGTH)
 		s = substr(s, RSTART + RLENGTH)
-		sub("^[a-z]*=\"", "", v)
+		# The whole <link> tag, whose rel may follow its href.
+		tag = s
+		sub(">.*$", "", tag)
+		tag = v tag
+		loads = v ~ "^src=" || (v ~ "^<link " && tag !~ "rel=\"(canonical|alternate)\"")
+		sub("^.*(href|src)=\"", "", v)
 		sub("\"$", "", v)
 		t = v
 		sub("#.*$", "", t)
 		sub("[?].*$", "", t)
-		if (t == "") {
+		if (t == "" || t ~ "^data:") {
 			continue
 		}
 		if (index(t, site) == 1) {
 			t = "/" substr(t, length(site) + 1)
-		} else if (t ~ "^[A-Za-z][-A-Za-z0-9+.]*:") {
+		} else if (t ~ "^[A-Za-z][-A-Za-z0-9+.]*:" || t ~ "^//") {
+			if (loads) {
+				print page "\t" v "\t+"
+			}
 			continue
 		} else if (index(t, base) == 1) {
 			t = "/" substr(t, length(base) + 1)
@@ -167,6 +192,8 @@ tab=$(printf '\t')
 while IFS="$tab" read -r page value file; do
 	if [ "$file" = - ]; then
 		problem "$page: the link \"$value\" leaves the site"
+	elif [ "$file" = + ]; then
+		problem "$page: loads \"$value\" from another host"
 	elif [ ! -f "$dest/$file" ]; then
 		problem "$page: the link \"$value\" names no file of the site (looked for $file)"
 	fi

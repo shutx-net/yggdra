@@ -1,3 +1,16 @@
-{{- /* A heading below the title carries a link to itself, which shows when the pointer is over it. */ -}}
-<h{{ .Level }} id="{{ .Anchor }}">{{ .Text }}{{ if gt .Level 1 }} <a class="anchor" href="#{{ .Anchor }}" aria-hidden="true" tabindex="-1">#</a>{{ end }}</h{{ .Level }}>
-{{- /* chomp the trailing newline */ -}}
+{{- /*
+  The theme shows a page's title above the page, from the title that hugo.toml gives the page, which is
+  the page's first heading. So the heading of level 1 is left out on a page with a title, and every
+  other heading is made as the theme's own hook makes it (third_party/hextra/layouts/_markup/render-heading.html),
+  with a link to itself below level 1. The chooser has no title, and keeps its heading.
+*/ -}}
+{{- if not (and (eq .Level 1) .Page.Title) -}}
+<h{{ .Level }} data-hextra-search-id="{{ .Anchor | safeURL }}" {{- with .Attributes.class }} class="{{ . }}" {{- end }}>
+  {{- .Text | safeHTML -}}
+  {{- if gt .Level 1 -}}
+    <span class="hx:absolute hx:-mt-20" id="{{ .Anchor | safeURL }}"></span>
+    <a href="#{{ .Anchor | safeURL }}" class="subheading-anchor" aria-label="{{ (T "permalinkLabel") | default "Permalink for this section" }}"></a>
+  {{- end -}}
+</h{{ .Level }}>
+{{- end -}}
+{{- /* Drop trailing newlines */ -}}

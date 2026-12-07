@@ -2,8 +2,16 @@
   A link to a page of the guide names the page's Markdown file, relative to the page, which github.com
   follows as it is. The site has each page at the same relative place as an .html file (uglyURLs), and
   an index.md as its directory, so only the end of the target changes. Other targets stay as they are.
+  A link into the other language's directory carries hreflang, which the stylesheet uses. The theme's
+  own hook (third_party/hextra/layouts/_markup/render-link.html) looks a target up among the pages of
+  the page's own language instead, so it leaves a link to the other language, and the chooser's links,
+  as links to .md files, which the site does not have.
 */ -}}
 {{- $dest := .Destination -}}
+{{- $lang := "" -}}
+{{- with findRESubmatch `^(?:\.\./)?(en|ja)/` $dest 1 -}}
+  {{- $lang = index . 0 1 -}}
+{{- end -}}
 {{- if and (not (strings.Contains $dest ":")) (strings.HasSuffix $dest ".md") -}}
   {{- if eq $dest "index.md" -}}
     {{- $dest = "./" -}}
@@ -13,5 +21,5 @@
     {{- $dest = printf "%s.html" (strings.TrimSuffix ".md" $dest) -}}
   {{- end -}}
 {{- end -}}
-<a href="{{ $dest }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>
+<a href="{{ $dest }}"{{ with $lang }} hreflang="{{ . }}"{{ end }}{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>
 {{- /* chomp the trailing newline */ -}}

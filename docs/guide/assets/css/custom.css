@@ -1,0 +1,16 @@
+/* The guide's additions to the theme's stylesheet, which the theme adds after its own (third_party/hextra/assets/css/custom.css is empty). */
+
+/* A narrow column would break a command such as `scan <dir> --output <file>` after a hyphen. */
+.content td code {
+  white-space: nowrap;
+}
+
+/* The line below a page's title links to the contents and to the other language, for a reader on github.com. On a
+   window wide enough for the sidebar (the theme's md, 48rem), the sidebar and the language switch do that, so the line
+   is hidden there. A narrow window keeps it, because there the pages and the switch are behind the menu button. The
+   link hook marks a link to the other language with hreflang. */
+@media (min-width: 48rem) {
+  .content > p:first-of-type:has(> a[hreflang]) {
+    display: none;
+  }
+}
