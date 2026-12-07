@@ -1,13 +1,13 @@
-# Builds the user guide (docs/guide) with Hugo, and deploys it from main.
+# Builds the user guide (docs/guide) with Hugo and the theme in third_party/hextra, and deploys it from main.
 # What it does and the repository settings it needs: docs/development.md#the-pages-workflow
 name: pages
 
 on:
   pull_request:
-    paths: ['docs/guide/**', 'tools/guide-check.sh', 'tools/guide-build.sh', 'flake.lock', '.github/workflows/pages.yml']
+    paths: ['docs/guide/**', 'third_party/hextra/**', 'tools/guide-check.sh', 'tools/guide-build.sh', 'flake.lock', '.github/workflows/pages.yml']
   push:
     branches: [main]
-    paths: ['docs/guide/**', 'tools/guide-check.sh', 'tools/guide-build.sh', 'flake.lock', '.github/workflows/pages.yml']
+    paths: ['docs/guide/**', 'third_party/hextra/**', 'tools/guide-check.sh', 'tools/guide-build.sh', 'flake.lock', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
