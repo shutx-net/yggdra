@@ -1,0 +1,79 @@
+# The site of the user guide, built with Hugo and published with GitHub Pages: docs/development.md#user-guide
+# tools/guide-build.sh builds it and checks the result; `hugo server --source docs/guide` previews it.
+baseURL = 'https://shutx-net.github.io/yggdra/'
+
+# The addresses of the pages: /en/<page>.html and /ja/<page>.html, each language's index.md at /en/ and
+# /ja/, and the guide's own index.md, which chooses a language, at the root.
+uglyURLs = true
+defaultContentLanguage = 'en'
+defaultContentLanguageInSubdir = true
+disableDefaultLanguageRedirect = true
+disableKinds = ['404', 'rss', 'sitemap', 'taxonomy', 'term']
+noBuildLock = true
+
+[languages.en]
+locale = 'en'
+title = 'yggdra User Guide'
+weight = 1
+[languages.en.params]
+description = 'How to use yggdra, a local viewer of the architecture of a Go module'
+edit = 'Edit this page on GitHub'
+
+[languages.ja]
+locale = 'ja'
+title = 'yggdra 使い方ガイド'
+weight = 2
+[languages.ja.params]
+description = 'Go モジュールのアーキテクチャをローカルで表示する yggdra の使い方'
+edit = 'このページを GitHub で編集'
+
+# Each language is its directory, and its index.md is the language's home page, which Hugo calls _index.md.
+[[module.mounts]]
+source = 'en'
+target = 'content'
+files = ['! index.md']
+[module.mounts.sites.matrix]
+languages = ['en']
+
+[[module.mounts]]
+source = 'en/index.md'
+target = 'content/_index.md'
+[module.mounts.sites.matrix]
+languages = ['en']
+
+[[module.mounts]]
+source = 'ja'
+target = 'content'
+files = ['! index.md']
+[module.mounts.sites.matrix]
+languages = ['ja']
+
+[[module.mounts]]
+source = 'ja/index.md'
+target = 'content/_index.md'
+[module.mounts.sites.matrix]
+languages = ['ja']
+
+# The page that chooses a language is a page of the English site, placed at the root of the site.
+[[module.mounts]]
+source = 'index.md'
+target = 'content/chooser.md'
+[module.mounts.sites.matrix]
+languages = ['en']
+
+[[cascade]]
+url = '/'
+[cascade.target]
+path = '/chooser'
+
+# The screenshots, which the two languages share.
+[[module.mounts]]
+source = 'images'
+target = 'static/images'
+
+[markup.goldmark.renderHooks.image]
+useEmbedded = 'never'
+
+# Code blocks are plain, with no colors.
+[markup.highlight]
+codeFences = false

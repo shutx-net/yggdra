@@ -1,0 +1,3 @@
+{{- /* A heading below the title carries a link to itself, which shows when the pointer is over it. */ -}}
+<h{{ .Level }} id="{{ .Anchor }}">{{ .Text }}{{ if gt .Level 1 }} <a class="anchor" href="#{{ .Anchor }}" aria-hidden="true" tabindex="-1">#</a>{{ end }}</h{{ .Level }}>
+{{- /* chomp the trailing newline */ -}}

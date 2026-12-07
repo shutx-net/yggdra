@@ -6,3 +6,5 @@
 /third_party/odin-imgui/*.a
 /bin/
 /dist/
+# What `hugo` and `hugo server` write without --destination or --renderToMemory (docs/development.md#user-guide).
+/docs/guide/public/
