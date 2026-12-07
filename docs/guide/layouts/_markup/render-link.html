@@ -1,0 +1,17 @@
+{{- /*
+  A link to a page of the guide names the page's Markdown file, relative to the page, which github.com
+  follows as it is. The site has each page at the same relative place as an .html file (uglyURLs), and
+  an index.md as its directory, so only the end of the target changes. Other targets stay as they are.
+*/ -}}
+{{- $dest := .Destination -}}
+{{- if and (not (strings.Contains $dest ":")) (strings.HasSuffix $dest ".md") -}}
+  {{- if eq $dest "index.md" -}}
+    {{- $dest = "./" -}}
+  {{- else if strings.HasSuffix $dest "/index.md" -}}
+    {{- $dest = strings.TrimSuffix "index.md" $dest -}}
+  {{- else -}}
+    {{- $dest = printf "%s.html" (strings.TrimSuffix ".md" $dest) -}}
+  {{- end -}}
+{{- end -}}
+<a href="{{ $dest }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>
+{{- /* chomp the trailing newline */ -}}

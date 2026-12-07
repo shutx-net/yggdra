@@ -1,0 +1,36 @@
+{{- /*
+  The one layout of every page of the guide: the language chooser, the two home pages, and the pages.
+  A page has no front matter, so that github.com shows the same Markdown, and its title is its first
+  heading. The address of its source file comes from the file itself, because the mounts of hugo.toml
+  rename the home pages.
+*/ -}}
+{{- $heading := "" -}}
+{{- with findRESubmatch `(?m)^# (.+)$` .RawContent 1 -}}
+  {{- $heading = index . 0 1 -}}
+{{- end -}}
+{{- $source := strings.TrimPrefix (printf "%s/" hugo.WorkingDir) .File.Filename -}}
+<!doctype html>
+<html lang="{{ site.Language.Locale }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ if or (eq $heading "") (eq $heading site.Title) }}{{ site.Title }}{{ else }}{{ $heading }} | {{ site.Title }}{{ end }}</title>
+<meta name="description" content="{{ site.Params.description }}">
+{{- with resources.Get "style.css" | fingerprint }}
+<link rel="stylesheet" href="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}">
+{{- end }}
+<link rel="icon" href="data:,">
+</head>
+<body>
+{{- /* The home pages and the chooser (the guide's own index.md) start with the title, so they have no header. */}}
+{{- if not (or .IsHome (eq $source "index.md")) }}
+<header class="site-header"><a href="{{ strings.TrimSuffix "index.html" site.Home.RelPermalink }}">{{ site.Title }}</a></header>
+{{- end }}
+<main>
+{{ .Content }}
+</main>
+<footer class="site-footer">
+<a href="https://github.com/shutx-net/yggdra/edit/main/docs/guide/{{ $source }}">{{ site.Params.edit }}</a>
+</footer>
+</body>
+</html>

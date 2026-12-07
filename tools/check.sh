@@ -1,7 +1,7 @@
 #!/bin/sh
 # The full check: every check of docs/development.md that needs neither a display nor anything
-# outside the repository and the Go module proxy, the offline test of install.sh, and the check of
-# the user guide. CI runs it, and docs/development.md#full-check lists what it runs.
+# outside the repository and the Go module proxy, the offline test of install.sh, and the check and
+# the build of the user guide. CI runs it, and docs/development.md#full-check lists what it runs.
 #
 # Usage: sh tools/check.sh                   (from any directory, inside the dev shell)
 #        nix develop -c sh tools/check.sh    (from the repository root, outside the dev shell)
@@ -18,7 +18,7 @@ cd "$root" || exit 1
 
 # Name what is missing, instead of failing every step with "command not found". build-imgui.sh
 # checks g++ and ar itself.
-for tool in go gofmt staticcheck odin odinfmt g++ shellcheck; do
+for tool in go gofmt staticcheck odin odinfmt g++ shellcheck hugo; do
 	if ! command -v "$tool" >/dev/null 2>&1; then
 		echo "check.sh: $tool not found; run this inside the dev shell: nix develop -c sh tools/check.sh" >&2
 		exit 1
@@ -136,6 +136,7 @@ step odin-test-core/yggdra-analyzer odin_test core/yggdra YGGDRA_ANALYZER="$root
 step odinfmt odinfmt_check
 step shellcheck shellcheck_check
 step guide-check sh tools/guide-check.sh
+step guide-build sh tools/guide-build.sh "$tmp/guide-site"
 step install-test sh tools/install-test.sh
 
 if [ -n "$failed" ]; then

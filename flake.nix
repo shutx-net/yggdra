@@ -35,6 +35,8 @@
             # Also provides odinfmt.
             pkgs.ols
             pkgs.shellcheck
+            # Builds and previews the site of the user guide (docs/development.md#user-guide).
+            pkgs.hugo
           ];
           # nixpkgs' Odin links vendor:raylib against the system raylib instead of the bundled one.
           buildInputs = [ pkgs.raylib ];

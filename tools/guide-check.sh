@@ -195,7 +195,7 @@ function link(t, isimg, ln,   path, frag, p, r) {
 		return
 	}
 	if (index(t, "#") > 0) {
-		problem(ln, "7a", "the link target \"" t "\" has a fragment, which differs between renderers")
+		problem(ln, "7a", "the link target \"" t "\" has a fragment; github.com and Hugo each make the anchors of a page, and they are not checked")
 		return
 	}
 	if (t ~ "^[A-Za-z][-A-Za-z0-9+.]*:") {
@@ -263,8 +263,8 @@ BEGIN {
 
 {
 	line = $0
-	if (index(line, "{{") > 0 || index(line, "{%") > 0) {
-		problem(NR, "7d", "`{{` or `{%` is read as Liquid by GitHub Pages, in code too")
+	if (index(line, "{{") > 0) {
+		problem(NR, "7d", "`{{` can start a Hugo shortcode, which Hugo reads in code too")
 	}
 	if (infence) {
 		print NR "\t" fenceblock "\t" line >> ofences
@@ -338,7 +338,7 @@ BEGIN {
 		problem(NR, "7e", "a `<` followed by a letter, `/`, or `!` outside code is read as HTML; put it in a code span")
 	}
 	if (index(stripped, "--") > 0 && line !~ "^[-|: ]*$") {
-		problem(NR, "7e", "`--` outside code is turned into a dash by kramdown; put it in a code span")
+		problem(NR, "7e", "`--` outside code is turned into a dash by Hugo; put it in a code span")
 	}
 
 	scan_links(stripped, NR)
