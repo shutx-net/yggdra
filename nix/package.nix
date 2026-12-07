@@ -37,14 +37,14 @@ stdenv.mkDerivation {
   pname = "yggdra";
   inherit version;
 
-  # A filtered source, so that a change to the documents or to the analyzer does not rebuild Dear ImGui and
-  # yggdra.
+  # A filtered source, so that a change to the documents, to the theme of the user guide, or to the analyzer
+  # does not rebuild Dear ImGui and yggdra.
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ../VERSION
       ../core
-      ../third_party
+      (lib.fileset.difference ../third_party ../third_party/hextra)
     ];
   };
 
